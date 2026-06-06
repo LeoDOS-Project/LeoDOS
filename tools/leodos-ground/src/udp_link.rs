@@ -4,8 +4,14 @@ use leodos_protocols::transport::srspp::packet::SrsppPacket;
 use leodos_protocols::transport::srspp::packet::SrsppType;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
+
+fn debug_udp() -> bool {
+    static DEBUG: OnceLock<bool> = OnceLock::new();
+    *DEBUG.get_or_init(|| std::env::var_os("LEODOS_GROUND_DEBUG").is_some())
+}
 
 /// Bound UDP socket plus a dispatcher task that splits incoming
 /// packets by SRSPP type.
@@ -57,25 +63,38 @@ impl GroundSocket {
         let dispatcher = async move {
             let mut buf = vec![0u8; 2048];
             loop {
-                let (len, _from) = match socket.recv_from(&mut buf).await {
+                let (len, from) = match socket.recv_from(&mut buf).await {
                     Ok(v) => v,
                     Err(_) => continue,
                 };
                 let packet = &buf[..len];
                 let stype = SrsppPacket::parse(packet).and_then(|p| p.srspp_type());
+                if debug_udp() {
+                    eprintln!("ground udp: recv {len} bytes from {from}, type={stype:?}");
+                }
                 let owned = packet.to_vec();
                 match stype {
                     Ok(SrsppType::Ack) => {
+                        if debug_udp() {
+                            eprintln!("ground udp: -> sender ACK");
+                        }
                         if ack_tx.send(owned).is_err() {
                             break;
                         }
                     }
                     Ok(_) => {
+                        if debug_udp() {
+                            eprintln!("ground udp: -> receiver DATA/EOS");
+                        }
                         if data_tx.send(owned).is_err() {
                             break;
                         }
                     }
-                    Err(_) => {}
+                    Err(_) => {
+                        if debug_udp() {
+                            eprintln!("ground udp: dropped unparseable packet");
+                        }
+                    }
                 }
             }
         };

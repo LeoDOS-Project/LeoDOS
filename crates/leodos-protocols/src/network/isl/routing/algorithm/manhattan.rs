@@ -44,13 +44,11 @@ impl<const N: usize> RoutingAlgorithm for Manhattan<N> {
         let (target_point, local_hop) = match target {
             Address::Satellite(p) => (p, Hop::Local),
             Address::Ground { station } => {
-                let gw = self
-                    .gateway_table
-                    .gateway(&self.shell, station, time_s)
-                    .unwrap_or(Point {
-                        orb: 0,
-                        sat: station,
-                    });
+                let Some(gw) =
+                    self.gateway_table.gateway(&self.shell, station, time_s)
+                else {
+                    return Hop::Ground;
+                };
                 (gw, Hop::Ground)
             }
         };
@@ -58,5 +56,27 @@ impl<const N: usize> RoutingAlgorithm for Manhattan<N> {
             return local_hop;
         }
         Hop::Isl(self.route_to_point(current, target_point))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network::isl::torus::Torus;
+
+    #[test]
+    fn routes_ground_locally_when_no_gateway_is_known() {
+        let torus = Torus::new(3, 3);
+        let shell = Shell::new(torus, 550_000.0, 87.0);
+        let table = GatewayTable::<4>::new(5.0);
+        let router = Manhattan::new(shell, table);
+
+        let hop = router.route(
+            Point { orb: 0, sat: 1 },
+            Address::Ground { station: 0 },
+            0,
+        );
+
+        assert_eq!(hop, Hop::Ground);
     }
 }

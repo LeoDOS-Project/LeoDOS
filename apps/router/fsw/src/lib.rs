@@ -406,7 +406,9 @@ pub extern "C" fn ROUTER_AppMain() {
                         deliver_local(&routes, payload);
                     } else {
                         emit_forward_event(packet.target(), num_sats);
-                        let _ = router.write(payload).await;
+                        if let Err(e) = router.write(payload).await {
+                            log!("Router: write failed: {:?}", e)?;
+                        }
                     }
                 }
                 Event::Diag => {

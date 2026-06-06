@@ -625,7 +625,7 @@ impl UdpSocket {
     ) -> impl Future<Output = Result<usize>> + use<'a> {
         core::future::poll_fn(|cx| {
             match self.send_to(buf, target) {
-                Err(CfsError::Osal(OsalError::Timeout | OsalError::QueueEmpty)) => {
+                Err(CfsError::Osal(OsalError::Timeout | OsalError::QueueFull)) => {
                     crate::runtime::reactor::register_write(cx.waker(), self.id());
                     Poll::Pending
                 }
