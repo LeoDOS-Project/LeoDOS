@@ -48,6 +48,8 @@ pub enum Hop {
     Ground,
     /// Deliver to the local node.
     Local,
+    /// No route is currently available.
+    Unreachable,
 }
 
 /// A 2D toroidal grid.

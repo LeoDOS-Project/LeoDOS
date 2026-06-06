@@ -47,7 +47,7 @@ impl<const N: usize> RoutingAlgorithm for Manhattan<N> {
                 let Some(gw) =
                     self.gateway_table.gateway(&self.shell, station, time_s)
                 else {
-                    return Hop::Ground;
+                    return Hop::Unreachable;
                 };
                 (gw, Hop::Ground)
             }
@@ -65,7 +65,7 @@ mod tests {
     use crate::network::isl::torus::Torus;
 
     #[test]
-    fn routes_ground_locally_when_no_gateway_is_known() {
+    fn reports_unreachable_when_no_gateway_is_known() {
         let torus = Torus::new(3, 3);
         let shell = Shell::new(torus, 550_000.0, 87.0);
         let table = GatewayTable::<4>::new(5.0);
@@ -77,6 +77,6 @@ mod tests {
             0,
         );
 
-        assert_eq!(hop, Hop::Ground);
+        assert_eq!(hop, Hop::Unreachable);
     }
 }

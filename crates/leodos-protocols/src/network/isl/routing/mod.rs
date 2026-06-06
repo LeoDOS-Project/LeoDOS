@@ -96,7 +96,9 @@ pub struct RouterDiag {
     /// Writes to the ground link.
     pub ground_write: u64,
     /// Last-seen routing decision: (port_read_from, target_raw, hop_code).
-    /// hop_code: 0=local, 1=N, 2=S, 3=E, 4=W, 5=Ground. port_read_from: 0=G, 1=N, 2=S, 3=E, 4=W.
+    /// hop_code: 0=local, 1=N, 2=S, 3=E, 4=W,
+    /// 5=Ground, 6=unreachable. port_read_from:
+    /// 0=G, 1=N, 2=S, 3=E, 4=W.
     pub last_route: (u8, u16, u8),
 }
 
@@ -129,6 +131,9 @@ pub enum RouterError<E, GE = E> {
     /// Error parsing the ISL message.
     #[error("ISL message error: {0}")]
     IslMessageError(#[from] isl::routing::packet::IslMessageError),
+    /// No route is currently available for this packet.
+    #[error("no route currently available")]
+    NoRoute,
 }
 
 #[bon::bon]
@@ -223,6 +228,7 @@ where
                 w.write(bytes).await.map_err(RouterError::Ground)
             }
             Hop::Local => Ok(()),
+            Hop::Unreachable => Err(RouterError::NoRoute),
         }
     }
 }
@@ -317,9 +323,14 @@ where
                             Hop::Isl(Direction::East) => 3,
                             Hop::Isl(Direction::West) => 4,
                             Hop::Ground => 5,
+                            Hop::Unreachable => 6,
                         };
                         d.last_route = ($from_port, target_raw, hop_code);
                         diag.set(d);
+                    }
+
+                    if next == Hop::Unreachable {
+                        continue;
                     }
 
                     if next == Hop::Local {
@@ -349,7 +360,7 @@ where
                         Hop::Ground => {
                             ground.out.push(buf);
                         }
-                        Hop::Local => {}
+                        Hop::Local | Hop::Unreachable => {}
                     }
                 }};
             }
