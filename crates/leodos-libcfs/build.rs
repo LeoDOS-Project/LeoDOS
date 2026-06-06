@@ -414,6 +414,30 @@ impl BindgenConfig {
     }
 
     fn add_cf(&mut self, cf_dir: &PathBuf) {
+        let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+        let wrapper_dir = out_dir.join("cf_config");
+        fs::create_dir_all(&wrapper_dir).unwrap();
+        if let Ok(entries) = fs::read_dir(cf_dir.join("config")) {
+            for entry in entries.filter_map(Result::ok) {
+                let file_name = entry.file_name();
+                let Some(name) = file_name.to_str() else {
+                    continue;
+                };
+                let Some(wrapper_name) = name.strip_prefix("default_") else {
+                    continue;
+                };
+                if !wrapper_name.ends_with(".h") {
+                    continue;
+                }
+                let wrapper = wrapper_dir.join(wrapper_name);
+                fs::write(
+                    wrapper,
+                    format!("#include \"{}\"\n", name),
+                )
+                .unwrap();
+            }
+        }
+        self.add_include(wrapper_dir);
         self.add_include(cf_dir.join("fsw/src"));
         self.add_include(cf_dir.join("fsw/inc"));
         self.add_include(cf_dir.join("config"));
@@ -448,6 +472,9 @@ impl BindgenConfig {
         let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
         let compat_h = out_dir.join("nos3_compat.h");
         fs::write(&compat_h, NOS3_COMPAT).unwrap();
+        let socketcan_h = out_dir.join("libsocketcan.h");
+        fs::write(&socketcan_h, "/* bindgen shim: hwlib public structs do not require libsocketcan declarations */\n").unwrap();
+        self.add_include(out_dir.clone());
         self.add_clang_arg("-include".into());
         self.add_clang_arg(compat_h.display().to_string());
 

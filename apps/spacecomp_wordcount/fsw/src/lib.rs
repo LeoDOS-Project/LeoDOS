@@ -1,6 +1,8 @@
 #![no_std]
 #![deny(unsafe_code)]
 
+use leodos_libcfs::cfe::es::pool::MemPool;
+use leodos_libcfs::cfe::es::pool::MemPoolStorage;
 use leodos_protocols::network::spp::Apid;
 use leodos_spacecomp::node::SpaceComp;
 use leodos_spacecomp::transport::Rx;
@@ -130,9 +132,20 @@ impl SpaceComp for WordCount2 {
     }
 }
 
+/// Backing memory for the wordcount SpaceCompNode's SRSPP pool.
+/// Sized for the SRSPP send buffer (4096) + driver tx + driver recv
+/// (2 x 512 MTU) + cFE pool overhead.
+const POOL_BYTES: usize = 4096 + 2 * 512 + 1024;
+static POOL_STORAGE: MemPoolStorage<POOL_BYTES> = MemPoolStorage::new();
+
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn SPACECOMP_WORDCOUNT_AppMain() {
+    let pool = match POOL_STORAGE.take().and_then(|buf| MemPool::new(buf, false)) {
+        Ok(p) => p,
+        Err(_) => panic!("SPACECOMP_WORDCOUNT: pool init failed"),
+    };
+
     SpaceCompNode::builder()
         .app_fn(|| Ok(WordCount2))
         .config(
@@ -150,7 +163,7 @@ pub extern "C" fn SPACECOMP_WORDCOUNT_AppMain() {
         .store(leodos_protocols::transport::srspp::dtn::NoStore)
         .reachable(leodos_protocols::transport::srspp::dtn::AlwaysReachable)
         .build()
-        .start();
+        .start(pool);
 }
 
 #[cfg(not(test))]

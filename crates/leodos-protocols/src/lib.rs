@@ -4,6 +4,9 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+#[cfg(test)]
+extern crate std;
+
 /// Application layer protocols and services.
 pub mod application;
 /// Runtime-neutral buffer pool abstraction with fallible allocation.

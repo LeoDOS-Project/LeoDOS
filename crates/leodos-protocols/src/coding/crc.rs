@@ -217,6 +217,8 @@ mod tests {
     use super::*;
     use crate::network::spp::SecondaryHeaderFlag;
     use crate::network::spp::SequenceFlag;
+    use std::boxed::Box;
+    use std::format;
 
     fn alg() -> crc::Crc<u16> {
         crc::Crc::<u16>::new(&crc::CRC_16_KERMIT)
