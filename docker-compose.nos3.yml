@@ -117,7 +117,9 @@ services:
       bash -c '
         echo "Waiting for sims..."; sleep 45;
         BASE=$$(pwd); pids=();
-        NUM_SATS=3;
+        NUM_SATS=$$MAX_SAT;
+        mkdir -p /tmp/leodos;
+        cp /cFS/tools/constellation/generated/router_ground.bin /tmp/leodos/router_ground.bin;
         for orb in $$(seq 0 $$((MAX_ORB - 1))); do
           for sat in $$(seq 0 $$((MAX_SAT - 1))); do
             SCID=$$(( (orb + 1) * NUM_SATS + sat ));

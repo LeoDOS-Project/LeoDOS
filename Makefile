@@ -246,6 +246,9 @@ check:
 # NOS3 multi-satellite wildfire demo
 MAX_ORB ?= 3
 MAX_SAT ?= 3
+GROUND_STATION_ID ?= 0
+GROUND_STATION_LAT ?= 67.86
+GROUND_STATION_LON ?= 20.22
 NOS3_DC = docker compose -f docker-compose.nos3.yml
 NOS3_RUN_STANDALONE = docker run --rm -v "$$(pwd):/cFS" -v "$${HOME}/.nos3:/root/.nos3" -w /cFS nos3-rust:latest
 
@@ -257,6 +260,9 @@ demo-build:
 demo-up:
 	python3 tools/constellation/gen_nos3_config.py \
 		--orbits $(MAX_ORB) --sats-per-orbit $(MAX_SAT) \
+		--ground-station-id $(GROUND_STATION_ID) \
+		--ground-station-lat $(GROUND_STATION_LAT) \
+		--ground-station-lon $(GROUND_STATION_LON) \
 		--output-dir tools/constellation/generated
 	cp tools/constellation/generated/InOut/* ~/.nos3/42/NOS3InOut/ 2>/dev/null || true
 	cp tools/constellation/generated/nos3-simulator.xml libs/nos3/sims/build/bin/ 2>/dev/null || true

@@ -10,6 +10,7 @@ Usage:
 """
 
 import argparse
+import struct
 from pathlib import Path
 from textwrap import dedent
 
@@ -260,6 +261,40 @@ def generate_inp_ipc(src_dir: Path) -> str:
     return "".join(result)
 
 
+def write_router_ground_table(
+    output: Path,
+    num_orbits: int,
+    sats_per_orbit: int,
+    station_id: int,
+    station_lat: float,
+    station_lon: float,
+) -> None:
+    """Writes the runtime router ground table consumed by cFS.
+
+    Layout must match `RouterGroundTable_t` in
+    `apps/router/fsw/tables/router_ground.h` on little-endian x86_64.
+    """
+    max_stations = 4
+    if not 0 <= station_id <= 255:
+        raise ValueError("station id must fit in uint8")
+
+    blob = struct.pack(
+        "<BB2xfffB3x",
+        num_orbits,
+        sats_per_orbit,
+        550_000.0,
+        87.0,
+        1.0,
+        1,
+    )
+    entries = [(station_id, station_lat, station_lon)]
+    entries.extend((0, 0.0, 0.0) for _ in range(max_stations - len(entries)))
+    for sid, lat, lon in entries:
+        blob += struct.pack("<B3xff", sid, lat, lon)
+
+    output.write_bytes(blob)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Generate NOS3 constellation config")
     parser.add_argument("--orbits", type=int, default=3)
@@ -269,6 +304,9 @@ def main():
     parser.add_argument("--template-dir", type=str,
                         default="libs/nos3/cfg/InOut",
                         help="Path to existing 42 InOut directory with templates")
+    parser.add_argument("--ground-station-id", type=int, default=0)
+    parser.add_argument("--ground-station-lat", type=float, default=67.86)
+    parser.add_argument("--ground-station-lon", type=float, default=20.22)
     args = parser.parse_args()
 
     out = Path(args.output_dir)
@@ -308,10 +346,20 @@ def main():
         sim_names.append(f"gps-sim-sc{sc}")
     (out / "sim-names.txt").write_text("\n".join(sim_names) + "\n")
 
+    write_router_ground_table(
+        out / "router_ground.bin",
+        args.orbits,
+        args.sats_per_orbit,
+        args.ground_station_id,
+        args.ground_station_lat,
+        args.ground_station_lon,
+    )
+
     print(f"Generated config for {total} satellites "
           f"({args.orbits} orbits x {args.sats_per_orbit} sats)")
     print(f"  42 configs:     {inout}/")
     print(f"  Simulator XML:  {out}/nos3-simulator.xml")
+    print(f"  Router ground:  {out}/router_ground.bin")
 
 
 if __name__ == "__main__":
