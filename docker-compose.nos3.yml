@@ -1,9 +1,9 @@
 # NOS3 multi-satellite wildfire demo.
 #
 # Usage:
-#   make demo-build    # build Docker image + sims + FSW
-#   make demo-up       # generate configs + launch
-#   make demo-down     # stop everything
+#   make nos3-demo-build    # build Docker image + sims + FSW
+#   make nos3-demo-up       # generate configs + launch
+#   make nos3-demo-down     # stop everything
 
 x-nos3-common: &nos3-common
   image: nos3-rust:latest

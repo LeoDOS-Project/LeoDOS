@@ -75,7 +75,7 @@ endif
 
 # The "LOCALTGTS" defines the top-level targets that are implemented in this makefile
 # Any other target may also be given, in that case it will simply be passed through.
-LOCALTGTS := doc usersguide osalguide prep all clean install distclean test lcov check docker-build docker-prep docker-all docker-install docker-run docker-shell docker-test cfs-test demo-build demo-up demo-down eosim-gen
+LOCALTGTS := doc usersguide osalguide prep all clean install distclean test lcov check docker-build docker-prep docker-all docker-install docker-run docker-shell docker-test cfs-test nos3-demo-build nos3-demo-up nos3-demo-down eosim-gen
 OTHERTGTS := $(filter-out $(LOCALTGTS),$(MAKECMDGOALS))
 
 # As this makefile does not build any real files, treat everything as a PHONY target
@@ -181,7 +181,7 @@ osalguide:
 # that is used to indicate the prep step has been done.  This way
 # the prep step does not need to be done explicitly by the user
 # as long as the default options are sufficient.
-$(filter-out prep distclean check docker-build docker-prep docker-all docker-install docker-run docker-shell docker-test cfs-test demo-build demo-up demo-down eosim-gen,$(LOCALTGTS)): $(O)/.prep
+$(filter-out prep distclean check docker-build docker-prep docker-all docker-install docker-run docker-shell docker-test cfs-test nos3-demo-build nos3-demo-up nos3-demo-down eosim-gen,$(LOCALTGTS)): $(O)/.prep
 
 # Docker targets for building on macOS
 docker-build:
@@ -243,7 +243,8 @@ check:
 	cd apps/spacecomp_wildfire/fsw && cargo check
 	cd apps/spacecomp_wordcount/fsw && cargo check
 
-# NOS3 multi-satellite wildfire demo
+# Legacy NOS3 multi-satellite wildfire workflow. Kept for explicit
+# NOS3 experiments only; the ping-pong demo does not use NOS3.
 MAX_ORB ?= 3
 MAX_SAT ?= 3
 GROUND_STATION_ID ?= 0
@@ -252,12 +253,12 @@ GROUND_STATION_LON ?= 20.22
 NOS3_DC = docker compose -f docker-compose.nos3.yml
 NOS3_RUN_STANDALONE = docker run --rm -v "$$(pwd):/cFS" -v "$${HOME}/.nos3:/root/.nos3" -w /cFS nos3-rust:latest
 
-demo-build:
+nos3-demo-build:
 	docker build -f Dockerfile.nos3 -t nos3-rust:latest .
 	$(NOS3_RUN_STANDALONE) bash -c "cd libs/42 && make clean && make 42PLATFORM=__linux__ GUIFLAG= SHADERFLAG= && mkdir -p /root/.nos3/42/NOS3InOut && tar --exclude=.git -cf - . | tar -xf - -C /root/.nos3/42/"
 	$(NOS3_RUN_STANDALONE) bash -c "cd libs/nos3 && make config && make build-sim && make build-fsw"
 
-demo-up:
+nos3-demo-up:
 	python3 tools/constellation/gen_nos3_config.py \
 		--orbits $(MAX_ORB) --sats-per-orbit $(MAX_SAT) \
 		--ground-station-id $(GROUND_STATION_ID) \
@@ -285,7 +286,7 @@ demo-up:
 		'!' > libs/nos3/fsw/build/exe/cpu1/cf/cfe_es_startup.scr
 	MAX_ORB=$(MAX_ORB) MAX_SAT=$(MAX_SAT) $(NOS3_DC) up -d
 
-demo-down:
+nos3-demo-down:
 	$(NOS3_DC) down
 
 # Synthetic sensor data generation (eosim)
