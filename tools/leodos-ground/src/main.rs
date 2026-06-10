@@ -131,6 +131,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let result =
                 wordcount_via_gateway(orb, sat, args.num_sats, args.rto_ms, timeout, go, gs)
                     .await?;
+            if result.entries.is_empty() {
+                return Err("wordcount returned no entries".into());
+            }
             println!(
                 "wordcount: job={} entries={} rtt_ms={}",
                 result.job_id,

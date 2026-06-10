@@ -63,6 +63,7 @@ the quick dog chased the lazy fox home";
 
 const NUM_SATS: u8 = bindings::SPACECOMP_WORDCOUNT_NUM_SATS as u8;
 const MAX_CHUNK: usize = 256;
+const MAX_RECORD_BATCH: usize = 500;
 
 fn partition_text(partition_id: u8) -> &'static [u8] {
     let chunk_size = SAMPLE_TEXT.len() / NUM_SATS as usize;
@@ -104,18 +105,32 @@ impl SpaceComp for WordCount2 {
     }
 
     async fn map(&mut self, data: &[u8], mut tx: impl Tx) -> Result<(), SpaceCompError> {
-        let mut buf = [0u8; 4096];
-        let mut writer = tx.batched::<WordCount>(&mut buf);
+        let mut counts: FnvIndexMap<[u8; 16], u32, 64> = FnvIndexMap::new();
+        let mut buf = [0u8; MAX_RECORD_BATCH];
         let mut words = 0usize;
         for word in data.split(|&b| b == b' ' || b == b'\n' || b == b'\t') {
             if word.is_empty() || word.len() > 16 {
                 continue;
             }
-            writer.write(&WordCount::new(word, 1)).await?;
+            let key = WordCount::new(word, 1).word;
+            counts
+                .entry(key)
+                .and_modify(|c| *c += 1)
+                .or_insert(1)
+                .map_err(|_| SpaceCompError::QueueFull)?;
             words += 1;
         }
+        let mut writer = tx.batched::<WordCount>(&mut buf);
+        for (word, &count) in counts.iter() {
+            writer.write(&WordCount::new(word, count)).await?;
+        }
         writer.flush().await?;
-        log!("WordCount map bytes={} words={}", data.len(), words)?;
+        log!(
+            "WordCount map bytes={} words={} unique_words={}",
+            data.len(),
+            words,
+            counts.len()
+        )?;
         Ok(())
     }
 

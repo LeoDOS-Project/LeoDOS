@@ -75,7 +75,7 @@ endif
 
 # The "LOCALTGTS" defines the top-level targets that are implemented in this makefile
 # Any other target may also be given, in that case it will simply be passed through.
-LOCALTGTS := doc usersguide osalguide prep all clean install distclean test lcov check docker-build docker-prep docker-all docker-install docker-run docker-shell docker-test cfs-test nos3-demo-build nos3-demo-up nos3-demo-down eosim-gen
+LOCALTGTS := doc usersguide osalguide prep all clean install distclean test lcov check docker-build docker-prep docker-all docker-install docker-run docker-shell docker-test cfs-test spacecomp-wordcount-smoke nos3-demo-build nos3-demo-up nos3-demo-down eosim-gen
 OTHERTGTS := $(filter-out $(LOCALTGTS),$(MAKECMDGOALS))
 
 # As this makefile does not build any real files, treat everything as a PHONY target
@@ -181,7 +181,7 @@ osalguide:
 # that is used to indicate the prep step has been done.  This way
 # the prep step does not need to be done explicitly by the user
 # as long as the default options are sufficient.
-$(filter-out prep distclean check docker-build docker-prep docker-all docker-install docker-run docker-shell docker-test cfs-test nos3-demo-build nos3-demo-up nos3-demo-down eosim-gen,$(LOCALTGTS)): $(O)/.prep
+$(filter-out prep distclean check docker-build docker-prep docker-all docker-install docker-run docker-shell docker-test cfs-test spacecomp-wordcount-smoke nos3-demo-build nos3-demo-up nos3-demo-down eosim-gen,$(LOCALTGTS)): $(O)/.prep
 
 # Docker targets for building on macOS
 docker-build:
@@ -223,6 +223,10 @@ cfs-test:
 		"CFE_DIR=/cFS/cfe OSAL_DIR=/cFS/osal PSP_DIR=/cFS/psp BUILD_DIR=/cFS/build \
 		 cargo test -p leodos-libcfs --features=cfs-stubs --tests $(CFS_TEST_ARGS) -- --test-threads=1 && \
 		 cargo test -p leodos-protocols --features=cfs-stubs --tests $(CFS_TEST_ARGS) -- --test-threads=1"
+
+spacecomp-wordcount-smoke:
+	docker compose run --rm cfs-build bash -lc \
+		"make SIMULATION=native prep && make -j$$(nproc) && make install && tools/spacecomp/wordcount_smoke.sh"
 
 # Coverage report for the stub-linked test path. Defaults to a
 # concise summary; override with COV_MODE=--text for line-level

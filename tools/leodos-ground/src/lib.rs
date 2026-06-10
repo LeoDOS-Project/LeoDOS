@@ -431,8 +431,8 @@ pub async fn wordcount_via_gateway(
     let job_id = 1u16;
     let job = Job::builder()
         .geo_aoi(GeoAoi::new(
-            LatLon::new(50.0, -10.0),
-            LatLon::new(40.0, 10.0),
+            LatLon::new(10.0, -10.0),
+            LatLon::new(-10.0, 130.0),
         ))
         .data_volume_bytes(1_000_000)
         .build();
@@ -465,7 +465,10 @@ pub async fn wordcount_via_gateway(
                         .await
                         .map_err(|e| format!("recv: {e}"))?
                     else {
-                        continue;
+                        if entries.is_empty() {
+                            continue;
+                        }
+                        break;
                     };
                     let msg = SpaceCompMessage::parse(&buf[..len])
                         .map_err(|e| format!("parse result: {e}"))?;
