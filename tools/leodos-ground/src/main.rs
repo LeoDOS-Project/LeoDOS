@@ -4,6 +4,7 @@ use clap::Subcommand;
 use leodos_ground::bridge_loop;
 use leodos_ground::ping;
 use leodos_ground::ping_via_gateway;
+use leodos_ground::wordcount_via_gateway;
 use leodos_ground::BridgeConfig;
 
 #[derive(Parser)]
@@ -51,22 +52,43 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         station_id: u8,
     },
+    /// Submit the SpaceCoMP WordCount demo and print returned counts.
+    Wordcount {
+        /// Coordinator orbit.
+        #[arg(long, default_value_t = 0)]
+        orb: u8,
+        /// Coordinator sat.
+        #[arg(long, default_value_t = 0)]
+        sat: u8,
+        /// First-hop gateway orbit. Defaults to coordinator orb.
+        #[arg(long)]
+        gw_orb: Option<u8>,
+        /// First-hop gateway sat. Defaults to coordinator sat.
+        #[arg(long)]
+        gw_sat: Option<u8>,
+        /// Overall timeout in seconds.
+        #[arg(long, default_value_t = 30)]
+        timeout: u64,
+    },
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     match args.command {
-        Command::Ping { orb, sat, gw_orb, gw_sat, timeout } => {
+        Command::Ping {
+            orb,
+            sat,
+            gw_orb,
+            gw_sat,
+            timeout,
+        } => {
             let go = gw_orb.unwrap_or(orb);
             let gs = gw_sat.unwrap_or(sat);
             let res = if (go, gs) == (orb, sat) {
                 ping(orb, sat, args.num_sats, args.rto_ms, timeout).await
             } else {
-                ping_via_gateway(
-                    orb, sat, args.num_sats, args.rto_ms, timeout, go, gs,
-                )
-                .await
+                ping_via_gateway(orb, sat, args.num_sats, args.rto_ms, timeout, go, gs).await
             };
             match res {
                 Ok(pong) => {
@@ -85,13 +107,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(e) => Err(e.into()),
             }
         }
-        Command::Bridge { bridge_addr, station_id } => {
+        Command::Bridge {
+            bridge_addr,
+            station_id,
+        } => {
             let cfg = BridgeConfig {
                 bridge_addr,
                 station_id,
                 num_sats_per_plane: args.num_sats,
             };
             bridge_loop(cfg).await?;
+            Ok(())
+        }
+        Command::Wordcount {
+            orb,
+            sat,
+            gw_orb,
+            gw_sat,
+            timeout,
+        } => {
+            let go = gw_orb.unwrap_or(orb);
+            let gs = gw_sat.unwrap_or(sat);
+            let result =
+                wordcount_via_gateway(orb, sat, args.num_sats, args.rto_ms, timeout, go, gs)
+                    .await?;
+            println!(
+                "wordcount: job={} entries={} rtt_ms={}",
+                result.job_id,
+                result.entries.len(),
+                result.rtt_ms
+            );
+            for (word, count) in result.entries {
+                println!("{word} {count}");
+            }
             Ok(())
         }
     }

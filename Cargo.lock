@@ -1349,6 +1349,7 @@ dependencies = [
  "clap",
  "leodos-bridge",
  "leodos-protocols",
+ "leodos-spacecomp",
  "rand 0.8.6",
  "socket2 0.5.10",
  "tokio",

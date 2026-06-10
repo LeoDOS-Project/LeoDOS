@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 leodos-protocols = { path = "../../crates/leodos-protocols", features = ["tokio"] }
+leodos-spacecomp = { path = "../../crates/leodos-spacecomp", default-features = false }
 leodos-bridge = { path = "../../crates/leodos-bridge" }
 clap = { version = "4.5", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "io-util"] }

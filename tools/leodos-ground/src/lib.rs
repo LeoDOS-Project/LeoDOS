@@ -6,16 +6,22 @@
 
 use leodos_protocols::buffer_pool::HeapBufferPool;
 use leodos_protocols::network::isl::address::Address;
+use leodos_protocols::network::isl::geo::GeoAoi;
+use leodos_protocols::network::isl::geo::LatLon;
 use leodos_protocols::network::spp::Apid;
 use leodos_protocols::transport::srspp::api::tokio::SrsppReceiver;
+use leodos_protocols::transport::srspp::api::tokio::SrsppSender;
 use leodos_protocols::transport::srspp::dtn::AlwaysReachable;
 use leodos_protocols::transport::srspp::dtn::Reachable;
-use leodos_protocols::transport::srspp::api::tokio::SrsppSender;
 use leodos_protocols::transport::srspp::machine::receiver::ReceiverConfig;
 use leodos_protocols::transport::srspp::machine::receiver::ReceiverMachine;
 use leodos_protocols::transport::srspp::machine::sender::SenderConfig;
 use leodos_protocols::transport::srspp::packet::SrsppDataPacket;
 use leodos_protocols::transport::srspp::rto::FixedRto;
+use leodos_spacecomp::job::Job;
+use leodos_spacecomp::packet::Channel;
+use leodos_spacecomp::packet::OpCode;
+use leodos_spacecomp::packet::SpaceCompMessage;
 use std::net::SocketAddr;
 use std::time::Duration;
 use zerocopy::network_endian::U32;
@@ -40,6 +46,7 @@ pub const GROUND_STATION_ID: u8 = 0;
 pub const GROUND_LOCAL_PORT: u16 = 9000;
 
 const PING_APID: u16 = 0x62;
+const SPACECOMP_APID: u16 = 0x60;
 
 const SRSPP_WIN: usize = 8;
 const SRSPP_MTU: usize = 512;
@@ -71,6 +78,13 @@ struct PongPayload {
     sent_ms: U64,
 }
 
+#[repr(C)]
+#[derive(FromBytes, IntoBytes, KnownLayout, Unaligned, Immutable, Copy, Clone)]
+struct WordCountRecord {
+    word: [u8; 16],
+    count: U32,
+}
+
 /// Decoded pong data plus the wall-clock RTT measured against the ground send.
 #[derive(Debug, Clone)]
 pub struct PongInfo {
@@ -80,6 +94,14 @@ pub struct PongInfo {
     pub sat: u8,
     pub met_seconds: u32,
     pub met_subseconds: u32,
+    pub rtt_ms: u64,
+}
+
+/// Decoded SpaceCoMP WordCount result.
+#[derive(Debug, Clone)]
+pub struct WordCountResult {
+    pub job_id: u16,
+    pub entries: Vec<(String, u32)>,
     pub rtt_ms: u64,
 }
 
@@ -104,10 +126,7 @@ pub async fn wait_for_contact(
         return Duration::ZERO;
     }
     match reachable.seconds_until_contact(origin, target) {
-        Some(secs) => eprintln!(
-            "waiting ~{}s for line-of-sight with {:?}",
-            secs, target
-        ),
+        Some(secs) => eprintln!("waiting ~{}s for line-of-sight with {:?}", secs, target),
         None => eprintln!("waiting for line-of-sight with {:?} (no estimate)", target),
     }
     let start = std::time::Instant::now();
@@ -148,7 +167,9 @@ pub async fn ping_with_reachable(
     reachable: &impl Reachable,
 ) -> Result<PongInfo, String> {
     let target = Address::Satellite(leodos_protocols::network::isl::torus::Point::new(orb, sat));
-    let source = Address::Ground { station: GROUND_STATION_ID };
+    let source = Address::Ground {
+        station: GROUND_STATION_ID,
+    };
 
     let waited = wait_for_contact(reachable, source, target).await;
     if waited > Duration::ZERO {
@@ -180,17 +201,22 @@ pub async fn ping_via_gateway(
     gateway_orb: u8,
     gateway_sat: u8,
 ) -> Result<PongInfo, String> {
-    let target =
-        Address::Satellite(leodos_protocols::network::isl::torus::Point::new(target_orb, target_sat));
-    let source = Address::Ground { station: GROUND_STATION_ID };
+    let target = Address::Satellite(leodos_protocols::network::isl::torus::Point::new(
+        target_orb, target_sat,
+    ));
+    let source = Address::Ground {
+        station: GROUND_STATION_ID,
+    };
 
     let local: SocketAddr = format!("127.0.0.1:{}", GROUND_LOCAL_PORT)
         .parse()
         .map_err(|e: std::net::AddrParseError| e.to_string())?;
-    let remote: SocketAddr =
-        format!("127.0.0.1:{}", sat_ground_port(gateway_orb, gateway_sat, num_sats))
-            .parse()
-            .map_err(|e: std::net::AddrParseError| e.to_string())?;
+    let remote: SocketAddr = format!(
+        "127.0.0.1:{}",
+        sat_ground_port(gateway_orb, gateway_sat, num_sats)
+    )
+    .parse()
+    .map_err(|e: std::net::AddrParseError| e.to_string())?;
 
     let apid = Apid::new(PING_APID).map_err(|e| format!("bad APID: {e:?}"))?;
 
@@ -262,12 +288,9 @@ pub async fn ping_via_gateway(
         .await
         .map_err(|e| format!("send_eos: {e}"))?;
 
-    let result: Result<PongPayload, String> = tokio::time::timeout(
-        Duration::from_secs(timeout_s),
-        async {
-            let flush_task = async {
-                sender.flush().await.map_err(|e| format!("flush: {e}"))
-            };
+    let result: Result<PongPayload, String> =
+        tokio::time::timeout(Duration::from_secs(timeout_s), async {
+            let flush_task = async { sender.flush().await.map_err(|e| format!("flush: {e}")) };
             // Drive the receiver until both the pong (Ok(Some(n)))
             // and the sat's end-of-stream (Ok(None)) have been
             // observed. Looping past the pong is what keeps the
@@ -313,10 +336,9 @@ pub async fn ping_via_gateway(
                 pong.unwrap()
             };
             Ok(pong)
-        },
-    )
-    .await
-    .unwrap_or_else(|_| Err(format!("timed out after {timeout_s}s")));
+        })
+        .await
+        .unwrap_or_else(|_| Err(format!("timed out after {timeout_s}s")));
 
     let pong = result?;
     Ok(PongInfo {
@@ -330,12 +352,181 @@ pub async fn ping_via_gateway(
     })
 }
 
+/// Submit the SpaceCoMP WordCount demo job and wait for decoded results.
+pub async fn wordcount_via_gateway(
+    target_orb: u8,
+    target_sat: u8,
+    num_sats: u8,
+    rto_ms: u32,
+    timeout_s: u64,
+    gateway_orb: u8,
+    gateway_sat: u8,
+) -> Result<WordCountResult, String> {
+    let target = Address::Satellite(leodos_protocols::network::isl::torus::Point::new(
+        target_orb, target_sat,
+    ));
+    let source = Address::Ground {
+        station: GROUND_STATION_ID,
+    };
+
+    let local: SocketAddr = format!("127.0.0.1:{}", GROUND_LOCAL_PORT)
+        .parse()
+        .map_err(|e: std::net::AddrParseError| e.to_string())?;
+    let remote: SocketAddr = format!(
+        "127.0.0.1:{}",
+        sat_ground_port(gateway_orb, gateway_sat, num_sats)
+    )
+    .parse()
+    .map_err(|e: std::net::AddrParseError| e.to_string())?;
+
+    let apid = Apid::new(SPACECOMP_APID).map_err(|e| format!("bad APID: {e:?}"))?;
+
+    let socket = GroundSocket::bind(local, remote)
+        .await
+        .map_err(|e| format!("bind: {e}"))?;
+    let (sender_link, receiver_link, dispatcher) = socket.split();
+    let dispatcher_handle = tokio::spawn(dispatcher);
+    struct DispatcherGuard(Option<tokio::task::JoinHandle<()>>);
+    impl Drop for DispatcherGuard {
+        fn drop(&mut self) {
+            if let Some(h) = self.0.take() {
+                h.abort();
+            }
+        }
+    }
+    let _dispatcher_guard = DispatcherGuard(Some(dispatcher_handle));
+
+    let sender_config = SenderConfig::builder()
+        .source_address(source)
+        .apid(apid)
+        .function_code(0)
+        .rto_ticks(rto_ms)
+        .max_retransmits(SRSPP_MAX_RETRANSMITS)
+        .header_overhead(SrsppDataPacket::HEADER_SIZE)
+        .build();
+    let pool = HeapBufferPool::new(POOL_BYTES);
+    let mut sender: SrsppSender<_, _, _, SRSPP_WIN, SRSPP_MTU> = SrsppSender::new(
+        sender_config,
+        sender_link,
+        FixedRto::new(rto_ms),
+        SRSPP_TICKS_PER_SEC,
+        &pool,
+        SRSPP_BUF_SIZE,
+    )
+    .map_err(|_| "sender pool alloc failed".to_string())?;
+
+    let receiver_config = ReceiverConfig::builder()
+        .local_address(source)
+        .apid(apid)
+        .function_code(0)
+        .immediate_ack(true)
+        .ack_delay_ticks(100)
+        .build();
+    let mut receiver: SrsppReceiver<
+        _,
+        ReceiverMachine<SRSPP_WIN, SRSPP_BUF_SIZE, RX_REASM_BUF>,
+        SRSPP_MTU,
+    > = SrsppReceiver::new(receiver_config, target, receiver_link, SRSPP_TICKS_PER_SEC);
+
+    let job_id = 1u16;
+    let job = Job::builder()
+        .geo_aoi(GeoAoi::new(
+            LatLon::new(50.0, -10.0),
+            LatLon::new(40.0, 10.0),
+        ))
+        .data_volume_bytes(1_000_000)
+        .build();
+    let mut submit_buf = [0u8; SpaceCompMessage::HEADER_SIZE + core::mem::size_of::<Job>()];
+    let submit = SpaceCompMessage::builder()
+        .buffer(&mut submit_buf)
+        .op_code(OpCode::SubmitJob)
+        .channel(Channel::Control)
+        .job_id(job_id)
+        .payload_len(core::mem::size_of::<Job>())
+        .build()
+        .map_err(|e| format!("build submit: {e}"))?;
+    submit.payload_mut().copy_from_slice(job.as_bytes());
+
+    let send_ms = epoch_millis();
+    sender
+        .send(target, submit.as_bytes())
+        .await
+        .map_err(|e| format!("send: {e}"))?;
+
+    let result: Result<Vec<(String, u32)>, String> =
+        tokio::time::timeout(Duration::from_secs(timeout_s), async {
+            let flush_task = async { sender.flush().await.map_err(|e| format!("flush: {e}")) };
+            let recv_task = async {
+                let mut buf = [0u8; RX_REASM_BUF];
+                let mut entries = Vec::new();
+                loop {
+                    let Some(len) = receiver
+                        .recv(&mut buf)
+                        .await
+                        .map_err(|e| format!("recv: {e}"))?
+                    else {
+                        continue;
+                    };
+                    let msg = SpaceCompMessage::parse(&buf[..len])
+                        .map_err(|e| format!("parse result: {e}"))?;
+                    if msg.job_id() != job_id {
+                        continue;
+                    }
+                    match (msg.op_code(), msg.channel()) {
+                        (Ok(OpCode::JobResult), Ok(Channel::Result)) => {
+                            for rec in msg
+                                .payload()
+                                .chunks_exact(core::mem::size_of::<WordCountRecord>())
+                            {
+                                let wc = WordCountRecord::read_from_bytes(rec)
+                                    .map_err(|_| "bad wordcount record".to_string())?;
+                                let end = wc
+                                    .word
+                                    .iter()
+                                    .position(|&b| b == 0)
+                                    .unwrap_or(wc.word.len());
+                                let word = String::from_utf8_lossy(&wc.word[..end]).to_string();
+                                entries.push((word, wc.count.get()));
+                            }
+                        }
+                        (Ok(OpCode::PhaseDone), Ok(Channel::Result)) => break,
+                        _ => continue,
+                    }
+                }
+                Ok::<Vec<(String, u32)>, String>(entries)
+            };
+            tokio::pin!(flush_task, recv_task);
+            let mut flushed = false;
+            let mut entries: Option<Vec<(String, u32)>> = None;
+            while entries.is_none() || !flushed {
+                tokio::select! {
+                    r = &mut flush_task, if !flushed => {
+                        r?;
+                        flushed = true;
+                    }
+                    r = &mut recv_task, if entries.is_none() => {
+                        entries = Some(r?);
+                    }
+                }
+            }
+            Ok(entries.unwrap())
+        })
+        .await
+        .unwrap_or_else(|_| Err(format!("timed out after {timeout_s}s")));
+
+    Ok(WordCountResult {
+        job_id,
+        entries: result?,
+        rtt_ms: epoch_millis().saturating_sub(send_ms),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::Ordering;
+    use std::sync::Arc;
     use std::time::Instant;
 
     /// Reachability oracle whose `is_reachable` reads a shared atomic;
@@ -349,11 +540,7 @@ mod tests {
         fn is_reachable(&self, _origin: Address, _target: Address) -> bool {
             self.reachable.load(Ordering::SeqCst)
         }
-        fn seconds_until_contact(
-            &self,
-            _origin: Address,
-            _target: Address,
-        ) -> Option<u32> {
+        fn seconds_until_contact(&self, _origin: Address, _target: Address) -> Option<u32> {
             if self.is_reachable(_origin, _target) {
                 None
             } else {
@@ -398,7 +585,10 @@ mod tests {
         let start = Instant::now();
         let waited = wait_for_contact(&oracle, origin(), target()).await;
         flipper.await.unwrap();
-        assert!(waited >= flip_after, "must have waited at least the flip delay");
+        assert!(
+            waited >= flip_after,
+            "must have waited at least the flip delay"
+        );
         assert!(
             start.elapsed() < Duration::from_secs(2),
             "must not have busy-waited past the flip event"
