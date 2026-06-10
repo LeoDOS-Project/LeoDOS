@@ -106,8 +106,11 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
     where
         F: FnOnce() -> Result<A, SpaceCompError>,
     {
-        leodos_libcfs::runtime::Runtime::new()
-            .run(self.run::<A, 8, 4096, 512, 8192, 4, 4>(pool))
+        leodos_libcfs::runtime::Runtime::new().run(async {
+            if let Err(e) = self.run::<A, 8, 4096, 512, 8192, 4, 4>(pool).await {
+                let _ = log!("SpaceCoMP node exited: {}", e);
+            }
+        })
     }
 
     /// Runs the node with custom SRSPP buffer sizes.
@@ -195,8 +198,12 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
         let dispatch = async {
             let mut initialized = false;
             loop {
-                let Ok((_source, kind)) = listener.recv(&mut recv_buf).await else {
-                    break;
+                let (_source, kind) = match listener.recv(&mut recv_buf).await {
+                    Ok(event) => event,
+                    Err(e) => {
+                        log!("SpaceCoMP listener: {}", e)?;
+                        break;
+                    }
                 };
                 let len = match kind {
                     RecvKind::Data(n) => n,
@@ -244,12 +251,16 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 continue;
                             }
                         };
-                        let stx = crate::transport::SpaceCompTx::new(
+                        let mut stx = crate::transport::SpaceCompTx::new(
                             mapper_tx,
                             job_id,
                             p.partition_id(),
                         );
-                        app.collect(stx).await
+                        let result = app.collect(&mut stx).await;
+                        if result.is_ok() {
+                            stx.done().await?;
+                        }
+                        result
                     }
                     OpCode::AssignMapper => {
                         let p: AssignMapperPayload =
@@ -328,6 +339,12 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             endpoint.run(network, FixedRto::new(rto), CfeClock)
         )
         .await;
+        if let Err(e) = &d {
+            log!("SpaceCoMP dispatch: {}", e)?;
+        }
+        if let Err(e) = &dr {
+            log!("SpaceCoMP transport: {}", e)?;
+        }
         d?;
         dr.map_err(SpaceCompError::Transport)?;
 

@@ -7,6 +7,7 @@ use core::mem::size_of;
 
 use leodos_libcfs::cfe::es::pool::MemPool;
 use leodos_libcfs::error::CfsError;
+use leodos_libcfs::log;
 use leodos_protocols::transport::srspp::api::cfs::SrsppEndpoint;
 use leodos_protocols::transport::srspp::dtn::MessageStore;
 use leodos_protocols::transport::srspp::dtn::Reachable;
@@ -48,25 +49,31 @@ pub async fn run<
     let plan: Plan<MAX_SATELLITES> = job
         .plan(shell, ReducerPlacement::CenterOfAoi, local_point)
         .map_err(SpaceCompError::Plan)?;
+    log!(
+        "SpaceCoMP plan job={} collectors={} mappers={} reducer=({}, {})",
+        job_id,
+        plan.collectors.len(),
+        plan.mappers.len(),
+        plan.reducer.orb,
+        plan.reducer.sat
+    )?;
 
-    for (i, pt) in plan.collectors.iter().enumerate() {
-        let payload = AssignCollectorPayload::builder()
-            .mapper_addr(plan.mappers[plan.assignment[i]])
-            .partition_id(i as u8)
-            .build();
-        let m = SpaceCompMessage::builder()
-            .buffer(buf)
-            .op_code(OpCode::AssignCollector)
-            .job_id(job_id)
-            .payload_len(size_of::<AssignCollectorPayload>())
-            .build()?;
-        m.payload_mut().copy_from_slice(payload.as_bytes());
-        let mut tx = endpoint
-            .sender(Address::Satellite(*pt))
-            .map_err(|_| SpaceCompError::Plan("endpoint sender allocation failed"))?;
-        tx.send(m.as_bytes()).await?;
-        tx.flush().await?;
-    }
+    let payload = AssignReducerPayload::builder()
+        .los_addr(local_point)
+        .mapper_count(plan.mappers.len() as u8)
+        .build();
+    let m = SpaceCompMessage::builder()
+        .buffer(buf)
+        .op_code(OpCode::AssignReducer)
+        .job_id(job_id)
+        .payload_len(size_of::<AssignReducerPayload>())
+        .build()?;
+    m.payload_mut().copy_from_slice(payload.as_bytes());
+    let mut tx = endpoint
+        .sender(Address::Satellite(plan.reducer))
+        .map_err(|_| SpaceCompError::Plan("endpoint sender allocation failed"))?;
+    tx.send(m.as_bytes()).await?;
+    tx.flush().await?;
 
     for (j, pt) in plan.mappers.iter().enumerate() {
         let count = plan.assignment.iter().filter(|&&a| a == j).count() as u8;
@@ -88,22 +95,24 @@ pub async fn run<
         tx.flush().await?;
     }
 
-    let payload = AssignReducerPayload::builder()
-        .los_addr(local_point)
-        .mapper_count(plan.mappers.len() as u8)
-        .build();
-    let m = SpaceCompMessage::builder()
-        .buffer(buf)
-        .op_code(OpCode::AssignReducer)
-        .job_id(job_id)
-        .payload_len(size_of::<AssignReducerPayload>())
-        .build()?;
-    m.payload_mut().copy_from_slice(payload.as_bytes());
-    let mut tx = endpoint
-        .sender(Address::Satellite(plan.reducer))
-        .map_err(|_| SpaceCompError::Plan("endpoint sender allocation failed"))?;
-    tx.send(m.as_bytes()).await?;
-    tx.flush().await?;
+    for (i, pt) in plan.collectors.iter().enumerate() {
+        let payload = AssignCollectorPayload::builder()
+            .mapper_addr(plan.mappers[plan.assignment[i]])
+            .partition_id(i as u8)
+            .build();
+        let m = SpaceCompMessage::builder()
+            .buffer(buf)
+            .op_code(OpCode::AssignCollector)
+            .job_id(job_id)
+            .payload_len(size_of::<AssignCollectorPayload>())
+            .build()?;
+        m.payload_mut().copy_from_slice(payload.as_bytes());
+        let mut tx = endpoint
+            .sender(Address::Satellite(*pt))
+            .map_err(|_| SpaceCompError::Plan("endpoint sender allocation failed"))?;
+        tx.send(m.as_bytes()).await?;
+        tx.flush().await?;
+    }
 
     Ok(())
 }

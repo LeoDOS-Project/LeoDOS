@@ -3,6 +3,7 @@
 
 use leodos_libcfs::cfe::es::pool::MemPool;
 use leodos_libcfs::cfe::es::pool::MemPoolStorage;
+use leodos_libcfs::log;
 use leodos_protocols::network::spp::Apid;
 use leodos_spacecomp::node::SpaceComp;
 use leodos_spacecomp::transport::Rx;
@@ -88,22 +89,33 @@ struct WordCount2;
 impl SpaceComp for WordCount2 {
     async fn collect(&mut self, mut tx: impl Tx) -> Result<(), SpaceCompError> {
         let partition = partition_text(tx.partition_id());
+        let mut chunks = 0usize;
         for chunk in partition.chunks(MAX_CHUNK) {
             tx.send(chunk).await?;
+            chunks += 1;
         }
+        log!(
+            "WordCount collect partition={} bytes={} chunks={}",
+            tx.partition_id(),
+            partition.len(),
+            chunks
+        )?;
         Ok(())
     }
 
     async fn map(&mut self, data: &[u8], mut tx: impl Tx) -> Result<(), SpaceCompError> {
         let mut buf = [0u8; 4096];
         let mut writer = tx.batched::<WordCount>(&mut buf);
+        let mut words = 0usize;
         for word in data.split(|&b| b == b' ' || b == b'\n' || b == b'\t') {
             if word.is_empty() || word.len() > 16 {
                 continue;
             }
             writer.write(&WordCount::new(word, 1)).await?;
+            words += 1;
         }
         writer.flush().await?;
+        log!("WordCount map bytes={} words={}", data.len(), words)?;
         Ok(())
     }
 
@@ -114,7 +126,9 @@ impl SpaceComp for WordCount2 {
         while let Some(Ok(len)) = rx.recv(&mut recv_buf).await {
             let rec_size = core::mem::size_of::<WordCount>();
             for wc_bytes in recv_buf[..len].chunks_exact(rec_size) {
-                let Ok(wc) = WordCount::read_from_bytes(wc_bytes) else { continue };
+                let Ok(wc) = WordCount::read_from_bytes(wc_bytes) else {
+                    continue;
+                };
                 counts
                     .entry(wc.word)
                     .and_modify(|c| *c += wc.count.get())
@@ -128,23 +142,27 @@ impl SpaceComp for WordCount2 {
             writer.write(&WordCount::new(word, count)).await?;
         }
         writer.flush().await?;
+        log!("WordCount reduce unique_words={}", counts.len())?;
         Ok(())
     }
 }
 
 /// Backing memory for the wordcount SpaceCompNode's SRSPP pool.
-/// Sized for the SRSPP send buffer (4096) + driver tx + driver recv
-/// (2 x 512 MTU) + cFE pool overhead.
-const POOL_BYTES: usize = 4096 + 2 * 512 + 1024;
+/// SpaceCompNode::start preallocates four 4096-byte sender slots.
+const POOL_BYTES: usize = 4 * 4096 + 4096;
 static POOL_STORAGE: MemPoolStorage<POOL_BYTES> = MemPoolStorage::new();
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub extern "C" fn SPACECOMP_WORDCOUNT_AppMain() {
-    let pool = match POOL_STORAGE.take().and_then(|buf| MemPool::new(buf, false)) {
-        Ok(p) => p,
-        Err(_) => panic!("SPACECOMP_WORDCOUNT: pool init failed"),
-    };
+pub extern "C" fn SCWC_AppMain() {
+    run_app()
+}
+
+fn run_app() -> ! {
+    let pool = POOL_STORAGE
+        .take()
+        .and_then(|buf| MemPool::new(buf, false))
+        .expect("SPACECOMP_WORDCOUNT: pool init failed");
 
     SpaceCompNode::builder()
         .app_fn(|| Ok(WordCount2))

@@ -210,6 +210,10 @@ fn build_routing_table() -> (heapless::Vec<Route, MAX_ROUTES>, usize) {
         bindings::ROUTER_ROUTE_3_APID,
         bindings::ROUTER_ROUTE_3_TOPIC
     );
+    add_route!(
+        bindings::ROUTER_ROUTE_4_APID,
+        bindings::ROUTER_ROUTE_4_TOPIC
+    );
     let len = table.len();
     (table, len)
 }
