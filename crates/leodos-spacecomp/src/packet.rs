@@ -72,6 +72,36 @@ impl TryFrom<u8> for OpCode {
     }
 }
 
+/// Logical SpaceCoMP traffic channel.
+///
+/// SRSPP only demuxes by remote source address. This field lets
+/// SpaceCoMP demux by workflow phase without changing SRSPP.
+#[repr(u8)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Channel {
+    /// Job submission and role assignment messages.
+    Control = 0x00,
+    /// Collector output consumed by mapper roles.
+    CollectToMap = 0x01,
+    /// Mapper output consumed by reducer roles.
+    MapToReduce = 0x02,
+    /// Reducer output returned to the coordinator or ground path.
+    Result = 0x03,
+}
+
+impl TryFrom<u8> for Channel {
+    type Error = ();
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0x00 => Ok(Self::Control),
+            0x01 => Ok(Self::CollectToMap),
+            0x02 => Ok(Self::MapToReduce),
+            0x03 => Ok(Self::Result),
+            _ => Err(()),
+        }
+    }
+}
+
 /// Application-level SpaceCoMP message: header + variable payload.
 ///
 /// This is a zero-copy view over the data delivered by the transport
@@ -141,6 +171,13 @@ impl SpaceCompMessage {
         self.header.op_code().map_err(|_| ParseError::InvalidOpCode)
     }
 
+    /// Returns the logical SpaceCoMP traffic channel.
+    pub fn channel(&self) -> Result<Channel, ParseError> {
+        self.header
+            .channel()
+            .map_err(|_| ParseError::InvalidChannel)
+    }
+
     /// Returns the job identifier from the header.
     pub fn job_id(&self) -> u16 {
         self.header.job_id()
@@ -193,12 +230,13 @@ impl SpaceCompMessage {
     pub fn new<'a>(
         buffer: &'a mut [u8],
         op_code: OpCode,
+        #[builder(default = Channel::Control)] channel: Channel,
         job_id: u16,
         payload_len: usize,
     ) -> Result<&'a mut SpaceCompMessage, BuildError> {
         let (msg, _) = Self::mut_from_prefix_with_elems(buffer, payload_len)
             .map_err(|_| BuildError::BufferTooSmall)?;
-        msg.header = SpaceCompHeader::new(op_code, job_id);
+        msg.header = SpaceCompHeader::new(op_code, channel, job_id);
         Ok(msg)
     }
 }
@@ -218,16 +256,16 @@ impl SpaceCompMessage {
 #[derive(Debug, FromBytes, IntoBytes, Unaligned, KnownLayout, Immutable, Clone, Copy)]
 pub struct SpaceCompHeader {
     op_code: u8,
-    _reserved: u8,
+    channel: u8,
     job_id: U16,
 }
 
 impl SpaceCompHeader {
     /// Creates a new SpaceCoMP header with the given opcode and job ID.
-    pub fn new(op_code: OpCode, job_id: u16) -> Self {
+    pub fn new(op_code: OpCode, channel: Channel, job_id: u16) -> Self {
         Self {
             op_code: op_code as u8,
-            _reserved: 0,
+            channel: channel as u8,
             job_id: U16::new(job_id),
         }
     }
@@ -240,6 +278,16 @@ impl SpaceCompHeader {
     /// Sets the operation code in the header.
     pub fn set_op_code(&mut self, op_code: OpCode) {
         self.op_code = op_code as u8;
+    }
+
+    /// Returns the logical traffic channel from the header.
+    pub fn channel(&self) -> Result<Channel, ()> {
+        self.channel.try_into()
+    }
+
+    /// Sets the logical traffic channel in the header.
+    pub fn set_channel(&mut self, channel: Channel) {
+        self.channel = channel as u8;
     }
 
     /// Returns the job identifier from the header.
@@ -349,6 +397,9 @@ pub enum ParseError {
     /// The opcode byte does not map to a known [`OpCode`].
     #[error("invalid opcode")]
     InvalidOpCode,
+    /// The message channel is unknown.
+    #[error("invalid channel")]
+    InvalidChannel,
     /// The payload is not a valid [`Job`].
     #[error("invalid submit job")]
     SubmitJob,
@@ -373,6 +424,7 @@ impl ParseError {
         match self {
             Self::Message => "invalid message",
             Self::InvalidOpCode => "invalid opcode",
+            Self::InvalidChannel => "invalid channel",
             Self::SubmitJob => "invalid submit job",
             Self::AssignCollector => "invalid collector assignment",
             Self::AssignMapper => "invalid mapper assignment",
@@ -414,7 +466,7 @@ mod tests {
         let total = SpaceCompMessage::HEADER_SIZE + payload_len;
         let mut buf = [0u8; 32];
 
-        let hdr = SpaceCompHeader::new(OpCode::AssignCollector, 0x1234);
+        let hdr = SpaceCompHeader::new(OpCode::AssignCollector, Channel::Control, 0x1234);
         buf[..SpaceCompMessage::HEADER_SIZE].copy_from_slice(hdr.as_bytes());
 
         let assign = AssignCollectorPayload::builder()
@@ -425,6 +477,7 @@ mod tests {
 
         let msg = SpaceCompMessage::parse(&buf[..total]).unwrap();
         assert_eq!(msg.op_code(), Ok(OpCode::AssignCollector));
+        assert_eq!(msg.channel(), Ok(Channel::Control));
         assert_eq!(msg.job_id(), 0x1234);
 
         let parsed_payload =

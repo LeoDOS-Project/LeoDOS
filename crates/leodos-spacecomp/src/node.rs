@@ -3,6 +3,7 @@
 #![allow(async_fn_in_trait)]
 
 use core::time::Duration;
+use heapless::Vec;
 use leodos_libcfs::cfe::es::pool::MemPool;
 use leodos_libcfs::cfe::es::system;
 use leodos_libcfs::cfe::evs::event;
@@ -15,10 +16,14 @@ use crate::job::Job;
 use crate::packet::AssignCollectorPayload;
 use crate::packet::AssignMapperPayload;
 use crate::packet::AssignReducerPayload;
+use crate::packet::Channel;
 use crate::packet::OpCode;
 use crate::packet::ParseError;
 use crate::packet::SpaceCompMessage;
+use crate::transport::QueueRx;
+use crate::transport::QueuedChunk;
 use crate::transport::Rx;
+use crate::transport::SpaceCompTx;
 use crate::transport::Tx;
 use leodos_protocols::datalink::link::cfs::sb::SbDatalink;
 use leodos_protocols::network::isl::address::Address;
@@ -60,6 +65,26 @@ pub type Sender<
     const WIN: usize = 8,
     const MTU: usize = 512,
 > = EndpointSender<'a, 'pool, CfsError, MemPool, S, Re, WIN, MTU>;
+
+const MAX_JOBS: usize = 4;
+const MAX_REDUCER_CHUNKS: usize = 32;
+const MAX_CHUNK_BYTES: usize = 512;
+const DISPATCH_BUF: usize = 8192;
+
+struct MapperState {
+    job_id: u16,
+    reducer_addr: Address,
+    expected_done: u8,
+    done_count: u8,
+}
+
+struct ReducerState {
+    job_id: u16,
+    los_addr: Address,
+    expected_done: u8,
+    done_count: u8,
+    chunks: Vec<QueuedChunk<MAX_CHUNK_BYTES>, MAX_REDUCER_CHUNKS>,
+}
 
 /// A SpaceCoMP node that handles SRSPP transport,
 /// message dispatch, and coordinator orchestration.
@@ -137,7 +162,9 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             log!("Invalid spacecraft ID")?;
             return Ok(());
         };
-        let Address::Satellite(point) = address else { unreachable!() };
+        let Address::Satellite(point) = address else {
+            unreachable!()
+        };
 
         let recv_mid = MsgId::local_cmd(self.config.router_recv_topic);
         let send_mid = MsgId::local_cmd(self.config.router_send_topic);
@@ -192,11 +219,13 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
 
         let mut app = (self.app_fn)()?;
         let shell = self.config.shell();
-        let mut recv_buf = [0u8; SpaceCompMessage::MAX_DISPATCH_SIZE];
+        let mut recv_buf = [0u8; DISPATCH_BUF];
         let mut msg_buf = [0u8; SpaceCompMessage::MAX_ASSIGN_SIZE];
 
         let dispatch = async {
             let mut initialized = false;
+            let mut mappers: Vec<MapperState, MAX_JOBS> = Vec::new();
+            let mut reducers: Vec<ReducerState, MAX_JOBS> = Vec::new();
             loop {
                 let (_source, kind) = match listener.recv(&mut recv_buf).await {
                     Ok(event) => event,
@@ -219,10 +248,14 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                     continue;
                 };
                 let Ok(op) = msg.op_code() else { continue };
+                let Ok(channel) = msg.channel() else { continue };
                 let job_id = msg.job_id();
 
                 let result = match op {
                     OpCode::SubmitJob => {
+                        if channel != Channel::Control {
+                            continue;
+                        }
                         let job: Job = match msg.parse_payload(ParseError::SubmitJob) {
                             Ok(j) => j,
                             Err(e) => {
@@ -230,12 +263,13 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 continue;
                             }
                         };
-                        crate::coordinator::run(
-                            &endpoint, &mut msg_buf, shell, point, job_id, job,
-                        )
-                        .await
+                        crate::coordinator::run(&endpoint, &mut msg_buf, shell, point, job_id, job)
+                            .await
                     }
                     OpCode::AssignCollector => {
+                        if channel != Channel::Control {
+                            continue;
+                        }
                         let p: AssignCollectorPayload =
                             match msg.parse_payload(ParseError::AssignCollector) {
                                 Ok(p) => p,
@@ -255,6 +289,8 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                             mapper_tx,
                             job_id,
                             p.partition_id(),
+                            Channel::CollectToMap,
+                            OpCode::DataChunk,
                         );
                         let result = app.collect(&mut stx).await;
                         if result.is_ok() {
@@ -263,6 +299,9 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                         result
                     }
                     OpCode::AssignMapper => {
+                        if channel != Channel::Control {
+                            continue;
+                        }
                         let p: AssignMapperPayload =
                             match msg.parse_payload(ParseError::AssignMapper) {
                                 Ok(p) => p,
@@ -271,36 +310,28 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                     continue;
                                 }
                             };
-                        let reducer_tx = match endpoint.sender(p.reducer_addr()) {
-                            Ok(s) => s,
-                            Err(_) => {
-                                log!("AssignMapper: sender allocation failed")?;
-                                continue;
-                            }
-                        };
-                        let mut srx = crate::transport::SpaceCompRx::new(
-                            &mut listener,
-                            job_id,
-                            p.collector_count(),
-                        );
-                        let mut stx =
-                            crate::transport::SpaceCompTx::new(reducer_tx, job_id, 0);
-                        let mut map_buf = [0u8; 8192];
-                        let result = loop {
-                            match srx.recv(&mut map_buf).await {
-                                None => break Ok(()),
-                                Some(Err(e)) => break Err(e),
-                                Some(Ok(len)) => {
-                                    if let Err(e) = app.map(&map_buf[..len], &mut stx).await {
-                                        break Err(e);
-                                    }
-                                }
-                            }
-                        };
-                        stx.done().await?;
-                        result
+                        if let Some(state) = mappers.iter_mut().find(|s| s.job_id == job_id) {
+                            state.reducer_addr = p.reducer_addr();
+                            state.expected_done = p.collector_count();
+                            state.done_count = 0;
+                        } else if mappers
+                            .push(MapperState {
+                                job_id,
+                                reducer_addr: p.reducer_addr(),
+                                expected_done: p.collector_count(),
+                                done_count: 0,
+                            })
+                            .is_err()
+                        {
+                            log!("AssignMapper: job table full")?;
+                            continue;
+                        }
+                        Ok(())
                     }
                     OpCode::AssignReducer => {
+                        if channel != Channel::Control {
+                            continue;
+                        }
                         let p: AssignReducerPayload =
                             match msg.parse_payload(ParseError::AssignReducer) {
                                 Ok(p) => p,
@@ -309,22 +340,147 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                     continue;
                                 }
                             };
-                        let los_tx = match endpoint.sender(p.los_addr()) {
-                            Ok(s) => s,
-                            Err(_) => {
-                                log!("AssignReducer: sender allocation failed")?;
-                                continue;
-                            }
-                        };
-                        let srx = crate::transport::SpaceCompRx::new(
-                            &mut listener,
-                            job_id,
-                            p.mapper_count(),
-                        );
-                        let stx = crate::transport::SpaceCompTx::new(los_tx, job_id, 0);
-                        app.reduce(srx, stx).await
+                        if let Some(state) = reducers.iter_mut().find(|s| s.job_id == job_id) {
+                            state.los_addr = p.los_addr();
+                            state.expected_done = p.mapper_count();
+                            state.done_count = 0;
+                            state.chunks.clear();
+                        } else if reducers
+                            .push(ReducerState {
+                                job_id,
+                                los_addr: p.los_addr(),
+                                expected_done: p.mapper_count(),
+                                done_count: 0,
+                                chunks: Vec::new(),
+                            })
+                            .is_err()
+                        {
+                            log!("AssignReducer: job table full")?;
+                            continue;
+                        }
+                        Ok(())
                     }
-                    _ => continue,
+                    OpCode::DataChunk => match channel {
+                        Channel::CollectToMap => {
+                            let Some(reducer_addr) = mappers
+                                .iter()
+                                .find(|s| s.job_id == job_id)
+                                .map(|s| s.reducer_addr)
+                            else {
+                                log!("DataChunk: missing mapper state")?;
+                                continue;
+                            };
+                            let reducer_tx = match endpoint.sender(reducer_addr) {
+                                Ok(s) => s,
+                                Err(_) => {
+                                    log!("DataChunk: mapper sender allocation failed")?;
+                                    continue;
+                                }
+                            };
+                            let mut stx = SpaceCompTx::new(
+                                reducer_tx,
+                                job_id,
+                                0,
+                                Channel::MapToReduce,
+                                OpCode::DataChunk,
+                            );
+                            let result = app.map(msg.payload(), &mut stx).await;
+                            if result.is_ok() {
+                                stx.flush().await?;
+                            }
+                            result
+                        }
+                        Channel::MapToReduce => {
+                            let Some(state) = reducers.iter_mut().find(|s| s.job_id == job_id)
+                            else {
+                                log!("DataChunk: missing reducer state")?;
+                                continue;
+                            };
+                            let chunk = QueuedChunk::new(msg.payload())?;
+                            if state.chunks.push(chunk).is_err() {
+                                Err(SpaceCompError::QueueFull)
+                            } else {
+                                Ok(())
+                            }
+                        }
+                        Channel::Control | Channel::Result => continue,
+                    },
+                    OpCode::PhaseDone => match channel {
+                        Channel::CollectToMap => {
+                            let Some(idx) = mappers.iter().position(|s| s.job_id == job_id) else {
+                                log!("PhaseDone: missing mapper state")?;
+                                continue;
+                            };
+                            let state = &mut mappers[idx];
+                            state.done_count = state.done_count.saturating_add(1);
+                            if state.done_count < state.expected_done {
+                                Ok(())
+                            } else {
+                                let reducer_addr = state.reducer_addr;
+                                let _ = mappers.swap_remove(idx);
+                                let reducer_tx = match endpoint.sender(reducer_addr) {
+                                    Ok(s) => s,
+                                    Err(_) => {
+                                        log!("PhaseDone: mapper sender allocation failed")?;
+                                        continue;
+                                    }
+                                };
+                                let mut stx = SpaceCompTx::new(
+                                    reducer_tx,
+                                    job_id,
+                                    0,
+                                    Channel::MapToReduce,
+                                    OpCode::DataChunk,
+                                );
+                                stx.done().await
+                            }
+                        }
+                        Channel::MapToReduce => {
+                            let Some(idx) = reducers.iter().position(|s| s.job_id == job_id) else {
+                                log!("PhaseDone: missing reducer state")?;
+                                continue;
+                            };
+                            let state = &mut reducers[idx];
+                            state.done_count = state.done_count.saturating_add(1);
+                            if state.done_count < state.expected_done {
+                                Ok(())
+                            } else {
+                                let state = reducers.swap_remove(idx);
+                                let los_tx = match endpoint.sender(state.los_addr) {
+                                    Ok(s) => s,
+                                    Err(_) => {
+                                        log!("PhaseDone: reducer sender allocation failed")?;
+                                        continue;
+                                    }
+                                };
+                                let srx = QueueRx::new(state.chunks);
+                                let mut stx = SpaceCompTx::new(
+                                    los_tx,
+                                    job_id,
+                                    0,
+                                    Channel::Result,
+                                    OpCode::JobResult,
+                                );
+                                let result = app.reduce(srx, &mut stx).await;
+                                if result.is_ok() {
+                                    stx.done().await?;
+                                }
+                                result
+                            }
+                        }
+                        Channel::Control | Channel::Result => continue,
+                    },
+                    OpCode::JobResult => {
+                        if channel != Channel::Result {
+                            continue;
+                        }
+                        log!(
+                            "SpaceCoMP result job={} bytes={}",
+                            job_id,
+                            msg.payload().len()
+                        )?;
+                        Ok(())
+                    }
                 };
 
                 if let Err(e) = result {

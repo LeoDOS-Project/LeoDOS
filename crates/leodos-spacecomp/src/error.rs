@@ -1,8 +1,8 @@
 //! Error types for the SpaceCoMP library.
 
-use leodos_libcfs::error::CfsError;
 use crate::packet::BuildError;
 use crate::packet::ParseError;
+use leodos_libcfs::error::CfsError;
 use leodos_protocols::transport::srspp::api::cfs::TransportError;
 
 /// Errors from SpaceCoMP operations.
@@ -18,6 +18,10 @@ pub enum SpaceCompError {
     Transport(#[from] TransportError<CfsError>),
     #[error("plan: {0}")]
     Plan(&'static str),
+    #[error("buffer too small")]
+    BufferTooSmall,
+    #[error("queue full")]
+    QueueFull,
     #[error("init failed")]
     Init,
 }

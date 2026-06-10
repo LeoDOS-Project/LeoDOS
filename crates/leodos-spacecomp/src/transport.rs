@@ -1,20 +1,19 @@
 //! Transport traits and contextualized channels for SpaceComp.
 #![allow(async_fn_in_trait)]
 
-use leodos_libcfs::cfe::es::pool::MemPool;
 use leodos_libcfs::error::CfsError;
-use leodos_protocols::transport::srspp::api::cfs::EndpointListener;
 use leodos_protocols::transport::srspp::api::cfs::EndpointSender;
 use leodos_protocols::transport::srspp::dtn::MessageStore;
 use leodos_protocols::transport::srspp::dtn::Reachable;
-use leodos_protocols::transport::srspp::machine::receiver::ReceiverBackend;
 
+use heapless::Vec;
 use zerocopy::FromBytes;
 use zerocopy::Immutable;
 use zerocopy::IntoBytes;
 use zerocopy::KnownLayout;
 
 use crate::bufwriter::BufWriter;
+use crate::packet::Channel;
 use crate::packet::OpCode;
 use crate::packet::SpaceCompMessage;
 use crate::reader::RecordIter;
@@ -84,31 +83,45 @@ pub trait Rx {
 pub struct SpaceCompTx<
     'a,
     'pool,
+    P: leodos_protocols::buffer_pool::BufferPool + 'pool,
     S: MessageStore,
     R: Reachable,
     const WIN: usize,
     const MTU: usize,
 > {
-    tx: EndpointSender<'a, 'pool, CfsError, MemPool, S, R, WIN, MTU>,
+    tx: EndpointSender<'a, 'pool, CfsError, P, S, R, WIN, MTU>,
     job_id: u16,
     partition_id: u8,
+    channel: Channel,
+    data_op: OpCode,
     buf: [u8; 512],
 }
 
-impl<'a, 'pool, S: MessageStore, R: Reachable, const WIN: usize, const MTU: usize>
-    SpaceCompTx<'a, 'pool, S, R, WIN, MTU>
+impl<
+        'a,
+        'pool,
+        P: leodos_protocols::buffer_pool::BufferPool + 'pool,
+        S: MessageStore,
+        R: Reachable,
+        const WIN: usize,
+        const MTU: usize,
+    > SpaceCompTx<'a, 'pool, P, S, R, WIN, MTU>
 {
     /// Wraps a per-target endpoint sender. The sender's bound target
     /// is the next-stage destination for this role.
     pub fn new(
-        tx: EndpointSender<'a, 'pool, CfsError, MemPool, S, R, WIN, MTU>,
+        tx: EndpointSender<'a, 'pool, CfsError, P, S, R, WIN, MTU>,
         job_id: u16,
         partition_id: u8,
+        channel: Channel,
+        data_op: OpCode,
     ) -> Self {
         Self {
             tx,
             job_id,
             partition_id,
+            channel,
+            data_op,
             buf: [0u8; 512],
         }
     }
@@ -120,13 +133,21 @@ impl<'a, 'pool, S: MessageStore, R: Reachable, const WIN: usize, const MTU: usiz
     }
 }
 
-impl<'a, 'pool, S: MessageStore, R: Reachable, const WIN: usize, const MTU: usize> Tx
-    for SpaceCompTx<'a, 'pool, S, R, WIN, MTU>
+impl<
+        'a,
+        'pool,
+        P: leodos_protocols::buffer_pool::BufferPool + 'pool,
+        S: MessageStore,
+        R: Reachable,
+        const WIN: usize,
+        const MTU: usize,
+    > Tx for SpaceCompTx<'a, 'pool, P, S, R, WIN, MTU>
 {
     async fn send(&mut self, data: &[u8]) -> Result<(), SpaceCompError> {
         let m = SpaceCompMessage::builder()
             .buffer(&mut self.buf)
-            .op_code(OpCode::DataChunk)
+            .op_code(self.data_op)
+            .channel(self.channel)
             .job_id(self.job_id)
             .payload_len(data.len())
             .build()?;
@@ -139,6 +160,7 @@ impl<'a, 'pool, S: MessageStore, R: Reachable, const WIN: usize, const MTU: usiz
         let m = SpaceCompMessage::builder()
             .buffer(&mut self.buf)
             .op_code(OpCode::PhaseDone)
+            .channel(self.channel)
             .job_id(self.job_id)
             .payload_len(0)
             .build()?;
@@ -152,69 +174,50 @@ impl<'a, 'pool, S: MessageStore, R: Reachable, const WIN: usize, const MTU: usiz
     }
 }
 
-/// SRSPP-backed receiver with job context + PhaseDone tracking.
-pub struct SpaceCompRx<'a, 'l, R: ReceiverBackend, const MAX_STREAMS: usize> {
-    rx: &'a mut EndpointListener<'l, CfsError, R, MAX_STREAMS>,
-    job_id: u16,
-    expected_done: u8,
-    done_count: u8,
+/// Queued SpaceCoMP payload.
+pub struct QueuedChunk<const N: usize> {
+    len: usize,
+    data: [u8; N],
 }
 
-impl<'a, 'l, R: ReceiverBackend, const MAX_STREAMS: usize> SpaceCompRx<'a, 'l, R, MAX_STREAMS> {
-    pub fn new(
-        rx: &'a mut EndpointListener<'l, CfsError, R, MAX_STREAMS>,
-        job_id: u16,
-        expected_done: u8,
-    ) -> Self {
-        Self {
-            rx,
-            job_id,
-            expected_done,
-            done_count: 0,
+impl<const N: usize> QueuedChunk<N> {
+    pub fn new(data: &[u8]) -> Result<Self, SpaceCompError> {
+        if data.len() > N {
+            return Err(SpaceCompError::BufferTooSmall);
         }
+        let mut buf = [0u8; N];
+        buf[..data.len()].copy_from_slice(data);
+        Ok(Self {
+            len: data.len(),
+            data: buf,
+        })
     }
 }
 
-impl<R: ReceiverBackend, const MAX_STREAMS: usize> Rx for SpaceCompRx<'_, '_, R, MAX_STREAMS> {
+/// Receiver over payloads already demuxed by SpaceCompNode.
+pub struct QueueRx<const MAX_CHUNKS: usize, const CHUNK: usize> {
+    chunks: Vec<QueuedChunk<CHUNK>, MAX_CHUNKS>,
+    next: usize,
+}
+
+impl<const MAX_CHUNKS: usize, const CHUNK: usize> QueueRx<MAX_CHUNKS, CHUNK> {
+    pub fn new(chunks: Vec<QueuedChunk<CHUNK>, MAX_CHUNKS>) -> Self {
+        Self { chunks, next: 0 }
+    }
+}
+
+impl<const MAX_CHUNKS: usize, const CHUNK: usize> Rx for QueueRx<MAX_CHUNKS, CHUNK> {
     async fn recv(&mut self, buf: &mut [u8]) -> Option<Result<usize, SpaceCompError>> {
-        if self.done_count == self.expected_done {
+        if self.next >= self.chunks.len() {
             return None;
         }
-        loop {
-            let result = self.rx.recv_with(|data| {
-                let msg = SpaceCompMessage::parse(data).ok()?;
-                if msg.job_id() != self.job_id {
-                    return None;
-                }
-                match msg.op_code() {
-                    Ok(OpCode::DataChunk) => {
-                        let payload = msg.payload();
-                        let n = payload.len().min(buf.len());
-                        buf[..n].copy_from_slice(&payload[..n]);
-                        Some(Some(n))
-                    }
-                    Ok(OpCode::PhaseDone) => Some(None),
-                    _ => None,
-                }
-            });
-            let Ok((_source, maybe_event)) = result.await else {
-                return Some(Err(SpaceCompError::Cfs(CfsError::ExternalResourceFail)));
-            };
-            // SRSPP-level EOS arrives as `None`; SpaceComp completion is
-            // tracked via app-level PhaseDone, so we ignore it here.
-            let Some(filtered) = maybe_event else { continue };
-            // Closure returned None for messages it could not parse or
-            // whose job_id did not match — skip and keep listening.
-            let Some(inner) = filtered else { continue };
-            if let Some(len) = inner {
-                return Some(Ok(len));
-            } else {
-                self.done_count += 1;
-                if self.done_count == self.expected_done {
-                    return None;
-                }
-            }
+        let chunk = &self.chunks[self.next];
+        if chunk.len > buf.len() {
+            return Some(Err(SpaceCompError::BufferTooSmall));
         }
+        buf[..chunk.len].copy_from_slice(&chunk.data[..chunk.len]);
+        self.next += 1;
+        Some(Ok(chunk.len))
     }
 
     async fn recv_with<T>(
