@@ -2,6 +2,7 @@
 #![allow(async_fn_in_trait)]
 
 use leodos_libcfs::error::CfsError;
+use leodos_protocols::network::isl::address::Address;
 use leodos_protocols::transport::srspp::api::cfs::EndpointSender;
 use leodos_protocols::transport::srspp::dtn::MessageStore;
 use leodos_protocols::transport::srspp::dtn::Reachable;
@@ -157,20 +158,173 @@ impl<
     }
 
     async fn done(&mut self) -> Result<(), SpaceCompError> {
-        let m = SpaceCompMessage::builder()
-            .buffer(&mut self.buf)
-            .op_code(OpCode::PhaseDone)
-            .channel(self.channel)
-            .job_id(self.job_id)
-            .payload_len(0)
-            .build()?;
-        self.tx.send(m.as_bytes()).await?;
+        self.tx.send_eos().await?;
         self.tx.flush().await?;
         Ok(())
     }
 
     fn partition_id(&self) -> u8 {
         self.partition_id
+    }
+}
+
+/// Complete SpaceCoMP message queued for local in-process delivery.
+pub struct LocalMessage<const N: usize> {
+    pub source: Address,
+    len: usize,
+    data: [u8; N],
+}
+
+impl<const N: usize> LocalMessage<N> {
+    pub fn new(source: Address, data: &[u8]) -> Result<Self, SpaceCompError> {
+        if data.len() > N {
+            return Err(SpaceCompError::BufferTooSmall);
+        }
+        let mut buf = [0u8; N];
+        buf[..data.len()].copy_from_slice(data);
+        Ok(Self {
+            source,
+            len: data.len(),
+            data: buf,
+        })
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        &self.data[..self.len]
+    }
+}
+
+/// Sender for local phase messages that should re-enter the node dispatcher
+/// without going through SRSPP.
+pub struct LocalSpaceCompTx<'a, const MAX_MESSAGES: usize, const N: usize> {
+    queue: &'a mut Vec<LocalMessage<N>, MAX_MESSAGES>,
+    source: Address,
+    job_id: u16,
+    partition_id: u8,
+    channel: Channel,
+    data_op: OpCode,
+    buf: [u8; N],
+}
+
+impl<'a, const MAX_MESSAGES: usize, const N: usize> LocalSpaceCompTx<'a, MAX_MESSAGES, N> {
+    pub fn new(
+        queue: &'a mut Vec<LocalMessage<N>, MAX_MESSAGES>,
+        source: Address,
+        job_id: u16,
+        partition_id: u8,
+        channel: Channel,
+        data_op: OpCode,
+    ) -> Self {
+        Self {
+            queue,
+            source,
+            job_id,
+            partition_id,
+            channel,
+            data_op,
+            buf: [0u8; N],
+        }
+    }
+
+    pub async fn flush(&mut self) -> Result<(), SpaceCompError> {
+        Ok(())
+    }
+
+    fn push(&mut self, op: OpCode, payload: &[u8]) -> Result<(), SpaceCompError> {
+        let m = SpaceCompMessage::builder()
+            .buffer(&mut self.buf)
+            .op_code(op)
+            .channel(self.channel)
+            .job_id(self.job_id)
+            .payload_len(payload.len())
+            .build()?;
+        m.payload_mut().copy_from_slice(payload);
+        self.queue
+            .push(LocalMessage::new(self.source, m.as_bytes())?)
+            .map_err(|_| SpaceCompError::QueueFull)
+    }
+}
+
+impl<'a, const MAX_MESSAGES: usize, const N: usize> Tx for LocalSpaceCompTx<'a, MAX_MESSAGES, N> {
+    async fn send(&mut self, data: &[u8]) -> Result<(), SpaceCompError> {
+        self.push(self.data_op, data)
+    }
+
+    async fn done(&mut self) -> Result<(), SpaceCompError> {
+        self.push(OpCode::PhaseDone, &[])
+    }
+
+    fn partition_id(&self) -> u8 {
+        self.partition_id
+    }
+}
+
+pub enum AnySpaceCompTx<
+    'a,
+    'pool,
+    P: leodos_protocols::buffer_pool::BufferPool + 'pool,
+    S: MessageStore,
+    R: Reachable,
+    const WIN: usize,
+    const MTU: usize,
+    const MAX_LOCAL: usize,
+    const LOCAL_BYTES: usize,
+> {
+    Remote(SpaceCompTx<'a, 'pool, P, S, R, WIN, MTU>),
+    Local(LocalSpaceCompTx<'a, MAX_LOCAL, LOCAL_BYTES>),
+}
+
+impl<
+        'a,
+        'pool,
+        P: leodos_protocols::buffer_pool::BufferPool + 'pool,
+        S: MessageStore,
+        R: Reachable,
+        const WIN: usize,
+        const MTU: usize,
+        const MAX_LOCAL: usize,
+        const LOCAL_BYTES: usize,
+    > AnySpaceCompTx<'a, 'pool, P, S, R, WIN, MTU, MAX_LOCAL, LOCAL_BYTES>
+{
+    pub async fn flush(&mut self) -> Result<(), SpaceCompError> {
+        match self {
+            Self::Remote(tx) => tx.flush().await,
+            Self::Local(tx) => tx.flush().await,
+        }
+    }
+}
+
+impl<
+        'a,
+        'pool,
+        P: leodos_protocols::buffer_pool::BufferPool + 'pool,
+        S: MessageStore,
+        R: Reachable,
+        const WIN: usize,
+        const MTU: usize,
+        const MAX_LOCAL: usize,
+        const LOCAL_BYTES: usize,
+    > Tx for AnySpaceCompTx<'a, 'pool, P, S, R, WIN, MTU, MAX_LOCAL, LOCAL_BYTES>
+{
+    async fn send(&mut self, data: &[u8]) -> Result<(), SpaceCompError> {
+        match self {
+            Self::Remote(tx) => tx.send(data).await,
+            Self::Local(tx) => tx.send(data).await,
+        }
+    }
+
+    async fn done(&mut self) -> Result<(), SpaceCompError> {
+        match self {
+            Self::Remote(tx) => tx.done().await,
+            Self::Local(tx) => tx.done().await,
+        }
+    }
+
+    fn partition_id(&self) -> u8 {
+        match self {
+            Self::Remote(tx) => tx.partition_id(),
+            Self::Local(tx) => tx.partition_id(),
+        }
     }
 }
 
@@ -233,5 +387,44 @@ impl<const MAX_CHUNKS: usize, const CHUNK: usize> Rx for QueueRx<MAX_CHUNKS, CHU
             };
             return Some(Ok(f(&buf[..len])));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_tx_queues_framed_data_and_done() {
+        let source = Address::satellite(0, 0);
+        let mut queue: Vec<LocalMessage<64>, 4> = Vec::new();
+        let mut tx = LocalSpaceCompTx::new(
+            &mut queue,
+            source,
+            7,
+            2,
+            Channel::CollectToMap,
+            OpCode::DataChunk,
+        );
+
+        assert_eq!(tx.partition_id(), 2);
+        tx.push(OpCode::DataChunk, b"abc").unwrap();
+        tx.push(OpCode::PhaseDone, &[]).unwrap();
+        drop(tx);
+
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[0].source, source);
+
+        let data = SpaceCompMessage::parse(queue[0].as_slice()).unwrap();
+        assert_eq!(data.op_code(), Ok(OpCode::DataChunk));
+        assert_eq!(data.channel(), Ok(Channel::CollectToMap));
+        assert_eq!(data.job_id(), 7);
+        assert_eq!(data.payload(), b"abc");
+
+        let done = SpaceCompMessage::parse(queue[1].as_slice()).unwrap();
+        assert_eq!(done.op_code(), Ok(OpCode::PhaseDone));
+        assert_eq!(done.channel(), Ok(Channel::CollectToMap));
+        assert_eq!(done.job_id(), 7);
+        assert!(done.payload().is_empty());
     }
 }
