@@ -19,23 +19,24 @@ cFS, CCSDS, or the repository. It must teach the concepts in a natural order.
 Start with the SpaceCoMP programming model. Do not start with "scope",
 "boundaries", repository organization, testing machinery, or runtime mechanics.
 
-Follow the stack from top to bottom:
+Use the following top-level structure unless the user explicitly changes it:
 
-1. SpaceCoMP.
-2. Reliable transport.
-3. Inter-satellite routing.
-4. Core Flight System integration.
-5. Local Dockerized cFS environment.
+1. Programming Model.
+2. Interface.
+3. Example.
+4. System Model.
+5. Protocols.
+6. Implementation.
 
-Each layer section should use this structure:
+The report should first explain what SpaceCoMP is trying to do, then show how
+an application uses it, then describe the system model it runs on, then explain
+the protocols needed by that model, and only then map the model to code.
 
-1. Explain what the layer is and why it exists.
-2. `Interface`: explain how the layer is used.
-3. `Examples`: show concrete interface-level examples, not prose alone.
-4. `Behaviour`: explain internal behaviour without focusing on code mechanics.
-5. `Implementation`: map concepts to Rust modules and types.
+SpaceCoMP is one programming model. Do not split it into multiple layers.
 
-SpaceCoMP is one layer. Do not split it into multiple layers.
+The system model is not a list of implementation boundaries. It is the abstract
+environment that SpaceCoMP assumes: a satellite mesh, ground stations, routing,
+link protection, and operational actions such as application reload.
 
 ## Concept-First Writing
 
@@ -88,6 +89,16 @@ is not part of the SpaceCoMP model.
 LeoDOS contains many protocols, but the report should describe the protocols
 used by the SpaceCoMP demo. Other repository protocols are out of scope unless
 the document explicitly needs them for the described stack.
+
+Distinguish between what the local demo currently enables and what the system
+model supports. For example, the demo may use unprotected local links while the
+system model includes SDLS-protected data links. Do not imply that an
+end-to-end workflow such as constellation-wide software update distribution is
+fully implemented if only the supporting mechanisms exist.
+
+Security mechanisms may be described as part of the system model or protocol
+stack. This is not the same as discussing security analysis. Do not write about
+assessment methods, recommendations, or analysis procedure.
 
 ## Interfaces and Examples
 
