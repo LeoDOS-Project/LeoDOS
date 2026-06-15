@@ -1,0 +1,940 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[a4paper,margin=25mm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{array}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{longtable}
+\usepackage{needspace}
+\usepackage{parskip}
+\usepackage{tikz}
+\usepackage{upquote}
+\usepackage{xcolor}
+
+\usetikzlibrary{positioning}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!55!black,
+  urlcolor=blue!55!black
+}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\pathcode}[1]{\nolinkurl{#1}}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{M}[1]{>{\raggedright\arraybackslash\tiny}p{#1}}
+\setcounter{secnumdepth}{2}
+\setcounter{tocdepth}{2}
+
+\definecolor{codebg}{HTML}{F7F8FA}
+\definecolor{codeframe}{HTML}{D0D7DE}
+\definecolor{codekeyword}{HTML}{0550AE}
+\definecolor{codecomment}{HTML}{57606A}
+\definecolor{codestring}{HTML}{0A7F42}
+\definecolor{codetype}{HTML}{8250DF}
+\definecolor{layerblue}{HTML}{DDEBFF}
+\definecolor{layergreen}{HTML}{DDF4E8}
+\definecolor{layeryellow}{HTML}{FFF4CF}
+\definecolor{layerorange}{HTML}{FFE8D6}
+\definecolor{layerpurple}{HTML}{EDE7FF}
+\definecolor{layergray}{HTML}{F1F3F5}
+
+\lstdefinelanguage{Rust}{
+  morekeywords={
+    async,await,const,else,enum,fn,for,if,impl,let,loop,match,mut,pub,
+    self,Self,struct,trait,type,use,where,while
+  },
+  morekeywords=[2]{
+    Address,Channel,Direction,Job,OpCode,Plan,Point,ReducerPlacement,Result,
+    Rx,SpaceComp,SpaceCompError,SpaceCompHeader,SpaceCompMessage,Tx
+  },
+  sensitive=true,
+  morecomment=[l]{//},
+  morecomment=[s]{/*}{*/},
+  morestring=[b]"
+}
+
+\lstdefinestyle{codeblock}{
+  basicstyle=\ttfamily\scriptsize,
+  backgroundcolor=\color{codebg},
+  breaklines=false,
+  columns=fullflexible,
+  commentstyle=\color{codecomment}\itshape,
+  frame=single,
+  framerule=0.4pt,
+  keepspaces=true,
+  keywordstyle=\color{codekeyword}\bfseries,
+  keywordstyle=[2]\color{codetype},
+  numbers=none,
+  rulecolor=\color{codeframe},
+  showstringspaces=false,
+  stringstyle=\color{codestring},
+  tabsize=2,
+  upquote=true
+}
+
+\lstdefinestyle{rustblock}{
+  style=codeblock,
+  language=Rust
+}
+
+\lstdefinestyle{textblock}{
+  style=codeblock,
+  language={}
+}
+
+\title{SpaceCoMP System Description}
+\author{LeoDOS project}
+\date{Draft, June 2026}
+
+\begin{document}
+\maketitle
+
+\section{Layer 1: SpaceCoMP}
+
+\emph{Space Collect-MapReduce Processing (SpaceCoMP)} is an application layer
+for distributed processing in satellite mesh networks in low Earth orbit. A
+\emph{low Earth orbit (LEO)} is an orbit close to Earth where satellites move
+quickly relative to ground stations and have short contact windows. A
+\emph{satellite mesh network} is a constellation where satellites can forward
+data through \emph{inter-satellite links} (ISLs), which are communication links
+between satellites. SpaceCoMP is defined for workloads where input data
+originates on satellites and the final output is substantially smaller than the
+collected input.
+
+SpaceCoMP extends \emph{MapReduce}, a distributed processing model in which Map
+transforms independent input partitions and Reduce combines the intermediate
+results. Classical MapReduce assumes that input records already exist in a
+storage system. SpaceCoMP includes data acquisition in the execution model
+because, in Earth-observation workloads, the satellite that collects a
+measurement is part of the placement problem. A SpaceCoMP execution contains
+three \emph{application roles}: Collect, Map, and Reduce. A \emph{coordinator}
+satellite plans the execution and sends role assignments to the selected
+satellites.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  layer/.style={
+    draw=black!35,
+    minimum width=0.86\textwidth,
+    minimum height=8.5mm,
+    align=center,
+    font=\small\bfseries
+  }
+]
+\node[layer, fill=layerblue] (l1) {Layer 1: SpaceCoMP};
+\node[layer, fill=layerorange, below=0pt of l1] (l2) {Layer 2: Reliable Transport};
+\node[layer, fill=layerpurple, below=0pt of l2] (l3) {Layer 3: Inter-Satellite Routing};
+\node[layer, fill=layergray, below=0pt of l3] (l4) {Layer 4: Core Flight System Integration};
+\node[layer, fill=white, below=0pt of l4] (l5) {Layer 5: Local Dockerized cFS Environment};
+\end{tikzpicture}
+\caption{Five-layer local SpaceCoMP stack. SpaceCoMP defines the application
+model and message format; the lower layers define reliable transport, routing,
+Core Flight System integration, and local User Datagram Protocol (UDP) links.}
+\end{figure}
+
+The document follows one job from top to bottom. SpaceCoMP starts with a job
+request and turns it into role assignments and application messages. The
+reliable transport layer turns those messages into reliable packet streams. The
+router decides the next hop for each packet. The Core Flight System integration
+layer moves packets between the SpaceCoMP and router applications on one
+satellite. The local Dockerized environment represents each per-hop link as a
+UDP socket between local processes.
+
+\subsection{Interface}
+
+A SpaceCoMP application supplies the computation to run on the selected
+satellites by using a type that implements the SpaceCoMP interface. The
+interface contains the Collect, Map, and Reduce functions for one computation.
+The flight-software application passes a constructor for this type to a
+SpaceCoMP node. The node constructs the application value and calls the
+appropriate role method when an assignment arrives. For a given job, the
+coordinator decides which satellites run which roles.
+
+A job submitter provides the geographic area and cost parameters. The
+coordinator converts that request into an \emph{execution plan}: an internal
+selection of satellites, roles, and data-flow assignments. Each selected
+satellite receives only the assignment it needs. Application code does not
+construct transport packets or choose network routes. The role method
+parameters provide stream handles, and the application uses those handles to
+receive input and emit output.
+
+\Needspace{10\baselineskip}
+\begin{lstlisting}[style=rustblock]
+pub trait SpaceComp {
+    fn init(&mut self) -> Result<(), SpaceCompError> { Ok(()) }
+    async fn collect(&mut self, tx: impl Tx) -> Result<(), SpaceCompError>;
+    async fn map(&mut self, data: &[u8], tx: impl Tx) -> Result<(), SpaceCompError>;
+    async fn reduce(&mut self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError>;
+}
+\end{lstlisting}
+
+A \emph{transmit handle} is a role output stream. \code{send} appends payload
+bytes to that stream, \code{done} terminates it, and \code{partition\_id}
+identifies the collector partition assigned by the coordinator.
+
+\begin{lstlisting}[style=rustblock]
+pub trait Tx {
+    async fn send(&mut self, data: &[u8]) -> Result<(), SpaceCompError>;
+    async fn done(&mut self) -> Result<(), SpaceCompError>;
+    fn partition_id(&self) -> u8;
+}
+\end{lstlisting}
+
+A \emph{receive handle} is a role input stream. It returns payload chunks until
+all upstream streams assigned to the role have terminated.
+
+\begin{lstlisting}[style=rustblock]
+pub trait Rx {
+    async fn recv(&mut self, buf: &mut [u8]) -> Option<Result<usize, SpaceCompError>>;
+}
+\end{lstlisting}
+
+The flight-software application passes the application constructor to a
+\emph{SpaceCoMP node}. The node constructs the application value, keeps it for
+the lifetime of the process, and calls its role methods when SpaceCoMP
+assignments arrive. The same application binary can run on every satellite; the
+execution plan determines which satellites actually execute Collect, Map, or
+Reduce for a particular job.
+
+A \emph{job} is a fixed-size request submitted to the coordinator. It contains
+an \emph{area of interest} (AOI), input volume, processing factors, reduction
+factors, and planner flags. The processing factors describe relative compute
+cost in the Map and Reduce phases. The reduction factors describe how much data
+volume remains after those phases.
+
+\begin{lstlisting}[style=rustblock]
+pub struct Job {
+    upper_left_lat: U32,
+    upper_left_lon: U32,
+    lower_right_lat: U32,
+    lower_right_lon: U32,
+    data_volume_bytes: U64,
+    map_processing_factor: U32,
+    reduce_processing_factor: U32,
+    map_reduction_factor: U32,
+    reduce_reduction_factor: U32,
+    flags: u8,
+}
+\end{lstlisting}
+
+\Needspace{28\baselineskip}
+\subsection{Examples}
+
+\paragraph{Role Interface Example.}
+
+The application defines its role logic by implementing the SpaceCoMP role
+interface. In this example, the application type is \code{MyApp}. Its Collect
+method reads the input assigned to one partition and writes bytes to the output
+handle. Its Map method transforms one input byte slice into another byte slice.
+Its Reduce method reads all upstream byte chunks and writes the combined output.
+After defining the type, the flight-software application passes a constructor
+for that type to the SpaceCoMP node. The application does not name the next
+satellite or build SpaceCoMP messages; those details are provided by the handles
+passed into each method.
+
+\Needspace{15\baselineskip}
+\begin{lstlisting}[style=rustblock]
+pub struct MyApp;
+
+impl SpaceComp for MyApp {
+    async fn collect(&mut self, mut out: impl Tx) -> Result<(), SpaceCompError> {
+        let partition = out.partition_id();
+        let input_chunk = read_partition(partition)?;
+        out.send(&input_chunk).await?;
+        out.done().await
+    }
+
+    async fn map(&mut self, data: &[u8], mut out: impl Tx) -> Result<(), SpaceCompError> {
+        let mapped_chunk = transform(data)?;
+        out.send(&mapped_chunk).await?;
+        out.done().await
+    }
+
+    async fn reduce(&mut self, mut input: impl Rx, mut out: impl Tx) -> Result<(), SpaceCompError> {
+        let mut buf = [0u8; 512];
+        let mut combined_output = Vec::new();
+        while let Some(chunk) = input.recv(&mut buf).await {
+            let len = chunk?;
+            append_reduced_chunk(&mut combined_output, &buf[..len])?;
+        }
+        out.send(&combined_output).await?;
+        out.done().await
+    }
+}
+\end{lstlisting}
+
+\Needspace{10\baselineskip}
+\begin{lstlisting}[style=rustblock]
+SpaceCompNode::builder()
+    .app_fn(|| Ok(MyApp))
+    .config(config)
+    .store(NoStore)
+    .reachable(AlwaysReachable)
+    .build()
+    .start(pool);
+\end{lstlisting}
+
+\paragraph{Job Request Example.}
+
+A job request describes the geographic area and the expected amount of input
+data. The builder form creates the request value used by ground-side code.
+
+\Needspace{8\baselineskip}
+\begin{lstlisting}[style=rustblock]
+let job = Job::builder()
+    .geo_aoi(GeoAoi::new(
+        LatLon::new(10.0, -10.0),
+        LatLon::new(-10.0, 130.0),
+    ))
+    .data_volume_bytes(1_000_000)
+    .build();
+\end{lstlisting}
+
+\Needspace{13\baselineskip}
+The following ground-side command submits the corresponding request to the
+coordinator. The arguments identify the coordinator, the AOI, the expected data
+volume, and the job identifier.
+
+\begin{lstlisting}[style=textblock]
+leodos-executor \
+    --coordinator-orb 0 \
+    --coordinator-sat 1 \
+    send \
+    --west -10.0 \
+    --south -10.0 \
+    --east 130.0 \
+    --north 10.0 \
+    --data-volume 1000000 \
+    --job-id 1
+\end{lstlisting}
+
+\subsection{Behaviour}
+
+\paragraph{Roles and Data Flow.}
+
+A job execution starts at the coordinator. The coordinator derives an execution
+plan from the job, forms role-specific assignments, and sends those assignments
+to the selected satellites. A collector is selected from satellites whose ground
+projection intersects the AOI. A mapper consumes collector output. A reducer
+aggregates mapper output and emits the job result.
+
+SpaceCoMP data flows from collectors to mappers, from mappers to one reducer,
+and from the reducer to the ground address selected for the job. Control
+messages carry job and assignment information. Data messages carry application
+data between roles. Phase completion messages record role completion at the
+SpaceCoMP layer.
+
+\paragraph{Planning.}
+
+Planning maps a job to satellite assignments. The inputs are geographic AOI,
+constellation geometry, reducer-placement policy, assignment-solver selection,
+and job cost parameters. The output is a bounded plan that names every
+participating satellite and the collector-to-mapper relation.
+
+A \emph{plan} is the coordinator's internal execution graph. It is not part of
+the application role interface; it is the structure used to derive per-satellite
+assignments.
+
+\Needspace{9\baselineskip}
+\begin{lstlisting}[style=rustblock]
+pub struct Plan<const N: usize> {
+    pub collectors: Vec<Point, N>,
+    pub mappers: Vec<Point, N>,
+    pub assignment: Vec<usize, N>,
+    pub reducer: Point,
+    pub grid_aoi: Aoi,
+    pub estimated_cost: u64,
+}
+\end{lstlisting}
+
+An AOI is submitted as latitude and longitude coordinates. Planning first
+projects the geographic AOI onto the constellation shell. A \emph{shell} is the
+constellation geometry used by the planner: number of orbital planes, number of
+satellites per plane, altitude, and inclination. The shell combines a torus grid
+with orbital altitude and inclination. A \emph{torus grid} is a grid whose edges
+wrap, so moving past the last orbital plane or satellite index returns to the
+first. The projected AOI is a wrapped rectangle on that grid. A \emph{nadir
+point} is a point on Earth directly below a satellite; projected AOI membership
+is checked against each candidate satellite's nadir point.
+
+Collector-to-mapper placement is a linear assignment problem. The planner builds
+a cost matrix with one cost for each collector and mapper pair. The selected
+solver produces a vector that assigns each collector to one mapper. The
+implemented solvers are the Hungarian algorithm and Jonker-Volgenant.
+
+\[
+C(t,p) = T_{\mathrm{process}} + H(t,p)T_{\mathrm{hop}} +
+         T_{\mathrm{link}}(D(t,p), V)
+\]
+
+Here \(t\) is the collector location, \(p\) is the mapper location, \(H\) is
+hop distance on the torus, \(D\) is the physical path-distance estimate, and
+\(V\) is the data volume.
+
+For example, a projected area may contain six collector positions. The planner
+may select two mapper positions, assign three collectors to each mapper, and
+place one reducer near the centre of the projected area. Each selected satellite
+receives only its own role assignment, not the whole execution graph.
+
+An \emph{assignment vector} is a collector-indexed list of mapper choices. If
+the first collector is mapped to mapper index 3, then that collector is assigned
+to the fourth mapper in the plan. A collector receives its mapper and partition
+identifier. A mapper receives the reducer and the number of collectors assigned
+to it. A \emph{Line-of-Sight (LOS) node} is a satellite currently visible from
+the ground station that will receive the result. The reducer receives the LOS
+node and the number of mappers whose output it must aggregate.
+
+\paragraph{Message Types and Channels.}
+
+A \emph{SpaceCoMP message} is the internal byte representation carried by the
+transport layer. It has a four-byte header followed by a type-specific payload.
+The header stores the operation code, logical channel, and job identifier.
+
+\Needspace{13\baselineskip}
+\begin{lstlisting}[style=rustblock]
+pub struct SpaceCompHeader {
+    op_code: u8,
+    channel: u8,
+    job_id: U16,
+}
+
+pub enum OpCode {
+    SubmitJob = 0x00,
+    AssignCollector = 0x01,
+    AssignMapper = 0x02,
+    AssignReducer = 0x03,
+    PhaseDone = 0x04,
+    JobResult = 0x05,
+    DataChunk = 0x10,
+}
+\end{lstlisting}
+
+A \emph{logical channel} separates control traffic from phase data without
+changing the transport protocol underneath SpaceCoMP. The control channel
+carries job submissions and assignments. The Collect-to-Map channel carries
+collector outputs. The Map-to-Reduce channel carries mapper outputs. The Result
+channel carries reducer output to the ground address.
+
+\Needspace{8\baselineskip}
+\begin{lstlisting}[style=rustblock]
+pub enum Channel {
+    Control = 0x00,
+    CollectToMap = 0x01,
+    MapToReduce = 0x02,
+    Result = 0x03,
+}
+\end{lstlisting}
+
+Role assignments are per-role views of the plan. A collector does not need the
+whole plan; it only needs its mapper and partition identifier. A mapper needs
+the reducer and upstream collector count. A reducer needs the Line-of-Sight
+(LOS) or gateway address and upstream mapper count. The SpaceCoMP paper uses
+LOS node for the satellite visible from a ground station; the routing code uses
+gateway for the same network role.
+
+\Needspace{14\baselineskip}
+\subsection{Implementation}
+
+\begin{longtable}{M{0.24\textwidth} M{0.64\textwidth}}
+\toprule
+\textbf{Concept} & \textbf{Rust code} \\
+\midrule
+\endhead
+Application role interface & \pathcode{crates/leodos-spacecomp/src/node.rs}:\code{SpaceComp} \\
+Role runtime node & \pathcode{crates/leodos-spacecomp/src/node.rs}:\code{SpaceCompNode} \\
+Transmit handle & \pathcode{crates/leodos-spacecomp/src/transport.rs}:\code{Tx} \\
+Receive handle & \pathcode{crates/leodos-spacecomp/src/transport.rs}:\code{Rx} \\
+Job wire structure & \pathcode{crates/leodos-spacecomp/src/job.rs}:\code{Job} \\
+Plan data structure & \pathcode{crates/leodos-spacecomp/src/plan/mod.rs}:\code{Plan} \\
+Reducer placement & \pathcode{crates/leodos-spacecomp/src/plan/mod.rs}:\code{ReducerPlacement} \\
+Geographic projection & \pathcode{crates/leodos-protocols/src/network/isl/projection.rs}:\code{Projection} \\
+Assignment solvers & \pathcode{crates/leodos-spacecomp/src/plan/assignment/} \\
+SpaceCoMP cost model & \pathcode{crates/leodos-spacecomp/src/plan/distance/spacecomp.rs}:\code{SpaceCompCost} \\
+Message view & \pathcode{crates/leodos-spacecomp/src/packet.rs}:\code{SpaceCompMessage} \\
+Operation codes & \pathcode{crates/leodos-spacecomp/src/packet.rs}:\code{OpCode} \\
+Logical channels & \pathcode{crates/leodos-spacecomp/src/packet.rs}:\code{Channel} \\
+Collector assignment payload & \pathcode{crates/leodos-spacecomp/src/packet.rs}:\code{AssignCollectorPayload} \\
+Mapper assignment payload & \pathcode{crates/leodos-spacecomp/src/packet.rs}:\code{AssignMapperPayload} \\
+Reducer assignment payload & \pathcode{crates/leodos-spacecomp/src/packet.rs}:\code{AssignReducerPayload} \\
+\bottomrule
+\end{longtable}
+
+\section{Layer 2: Reliable Transport}
+
+Once SpaceCoMP has produced complete application messages with destinations,
+the next concern is reliable delivery. The transport layer adds ordering,
+acknowledgements, retransmission, and explicit stream completion.
+
+A \emph{transport layer} is a communication layer that carries complete
+SpaceCoMP messages between constellation addresses. The unit above the
+transport layer is a SpaceCoMP message: a finite byte sequence with a job
+identifier, operation code, channel, and payload.
+
+\emph{Simple Reliable Space Packet Protocol (SRSPP)} is a reliable transport
+protocol used by SpaceCoMP. SRSPP runs over CCSDS Space Packets. \emph{CCSDS}
+is an international standards organization for space data systems; the Space
+Packet Protocol is specified by CCSDS 133.0-B-2.
+
+SRSPP converts each SpaceCoMP message stream into sequenced packets and
+reconstructs the stream at the receiver. Its transport data unit contains a
+CCSDS Space Packet primary header, telecommand secondary header,
+inter-satellite routing header, SRSPP header, and either payload bytes,
+acknowledgement fields, or no trailer for end-of-stream.
+
+\subsection{Interface}
+
+The SpaceCoMP runtime uses SRSPP when a role sends output to another address.
+Application code writes bytes to a transmit handle or reads bytes from a
+receive handle. The SRSPP endpoint turns those stream operations into transport
+packets, sends them through the routing layer, acknowledges received packets,
+and retransmits missing data.
+
+A sender produces Data packets while a stream is active and an End-of-Stream
+packet when the stream is complete. A receiver returns acknowledgements that
+tell the sender which sequence numbers have arrived. A \emph{transport packet
+type} is the field that distinguishes these cases on the wire.
+
+\begin{lstlisting}[style=rustblock]
+pub enum SrsppType {
+    Data = 0,
+    Ack = 1,
+    Eos = 2,
+}
+\end{lstlisting}
+
+The SRSPP header stores the sender address and a packed version/type field. The
+CCSDS sequence count in the surrounding Space Packet header is the transport
+sequence number used for ordering, acknowledgement, and retransmission.
+
+An \emph{acknowledgement} contains the highest contiguous sequence received and
+a bitmap for later out-of-order packets already present at the receiver.
+
+\begin{lstlisting}[style=rustblock]
+pub struct AckPayload {
+    cumulative_ack: U16,
+    selective_ack_bitmap: U16,
+}
+\end{lstlisting}
+
+\subsection{Examples}
+
+If a mapper sends two output chunks to the reducer and then closes the stream,
+SRSPP represents that as sequenced Data packets followed by a sequenced
+End-of-Stream packet. The reducer delivers the stream to the Reduce role only
+in sequence order.
+
+\Needspace{5\baselineskip}
+\begin{lstlisting}[style=rustblock]
+let mut sender = endpoint.sender(reducer_addr)?;
+sender.send(&first_chunk).await?;
+sender.send(&second_chunk).await?;
+sender.send_eos().await?;
+sender.flush().await?;
+\end{lstlisting}
+
+If the receiver has packets 0, 1, and 3, the acknowledgement reports cumulative
+sequence 1 and marks sequence 3 in the selective bitmap. The sender retransmits
+sequence 2. The receiver delivers stream completion only after all earlier data
+sequences are available.
+
+\begin{lstlisting}[style=rustblock]
+let mut receiver = endpoint.receiver(mapper_addr)?;
+match receiver.recv(&mut buf).await? {
+    RecvKind::Data(len) => handle_payload(&buf[..len])?,
+    RecvKind::Eos => finish_stream()?,
+}
+\end{lstlisting}
+
+\subsection{Behaviour}
+
+\paragraph{Streams.}
+
+An \emph{SRSPP stream} is sender and receiver state for one source address.
+There is no setup handshake. The first received packet creates receiver-side
+stream state.
+
+\paragraph{Sliding Window.}
+
+A \emph{sender window} is a bounded set of unacknowledged packets. Each slot
+stores sequence number, segmentation state, target address, retransmit count,
+payload offset, payload length, and end-of-stream state. The payload bytes are
+stored separately, so retransmission refers back to the original buffer.
+
+\paragraph{Selective Acknowledgement.}
+
+A \emph{cumulative acknowledgement} names the highest contiguous sequence
+received. A \emph{selective bitmap} reports packets received beyond that point.
+This permits gap repair without retransmitting out-of-order packets already
+stored by the receiver.
+
+\paragraph{Reassembly.}
+
+The receiver stores out-of-order payload until sequence gaps close. Receiver
+backends differ in storage layout and insertion cost, but the delivered result
+is invariant: ordered payload bytes followed by stream completion.
+
+\Needspace{14\baselineskip}
+\subsection{Implementation}
+
+\begin{longtable}{M{0.24\textwidth} M{0.64\textwidth}}
+\toprule
+\textbf{Concept} & \textbf{Rust code} \\
+\midrule
+\endhead
+SRSPP module & \pathcode{crates/leodos-protocols/src/transport/srspp/mod.rs} \\
+Wire packets & \pathcode{crates/leodos-protocols/src/transport/srspp/packet.rs} \\
+Sender state machine & \pathcode{crates/leodos-protocols/src/transport/srspp/machine/sender.rs} \\
+Receiver state machine & \pathcode{crates/leodos-protocols/src/transport/srspp/machine/receiver/} \\
+cFS endpoint & \pathcode{crates/leodos-protocols/src/transport/srspp/api/cfs/endpoint.rs} \\
+CCSDS Space Packet Protocol reference & \href{https://ccsds.org/Pubs/133x0b2e2.pdf}{CCSDS 133.0-B-2 Space Packet Protocol} \\
+\bottomrule
+\end{longtable}
+
+\section{Layer 3: Inter-Satellite Routing}
+
+After SRSPP has produced a transport packet for a final destination, the router
+chooses the next hop. The router does not interpret the SpaceCoMP role or
+payload. It only decides where the packet should go next.
+
+A \emph{routing layer} maps a destination address to a next hop. SRSPP submits
+a transport packet with a target address; the router selects either a local
+delivery, an inter-satellite-link direction, a ground link, or no route.
+
+SpaceCoMP role assignments use constellation addresses. Collectors, mappers,
+reducers, and ground stations are addressed uniformly at the transport
+interface; routing resolves those logical addresses to per-hop forwarding
+decisions.
+
+\subsection{Interface}
+
+A sender addresses a transport packet to either a satellite or a ground
+station. The router running on the current satellite compares that destination
+with its own position and chooses the next hop. If the target is local, the
+packet is delivered to the local receiver. If the target is another satellite,
+the packet is forwarded over one inter-satellite link. If the target is a
+ground station, the router uses the gateway table to decide whether the packet
+can leave through the local ground link or must first move to another
+satellite.
+
+A \emph{satellite address} is a point on the constellation grid. A
+\emph{ground address} is a ground-station index. The address type keeps those
+namespaces disjoint so the router cannot confuse a satellite grid position with
+a ground station number.
+
+\begin{lstlisting}[style=rustblock]
+pub enum Address {
+    Ground { station: u8 },
+    Satellite(Point),
+}
+
+pub struct Point {
+    pub orb: u8,
+    pub sat: u8,
+}
+\end{lstlisting}
+
+\emph{ISL forwarding} is per-hop packet forwarding over inter-satellite links.
+The router writes an outbound packet to one of four grid directions. North and
+south move within an orbital plane; east and west move between neighbouring
+orbital planes.
+
+\begin{lstlisting}[style=rustblock]
+pub enum Direction { North, South, East, West }
+\end{lstlisting}
+
+A \emph{next-hop decision} is the router output for one packet.
+
+\begin{lstlisting}[style=rustblock]
+pub enum Hop {
+    Isl(Direction),
+    Ground,
+    Local,
+    Unreachable,
+}
+\end{lstlisting}
+
+\subsection{Examples}
+
+If the current satellite is the destination, the next hop is \code{Local}. If a
+collector sends to a mapper on another grid point, the next hop is one ISL
+direction, and the next router repeats the same decision. If the reducer sends
+the final result to a ground station, the gateway table identifies which
+satellite currently has reachability for that station.
+
+\Needspace{9\baselineskip}
+\begin{lstlisting}[style=rustblock]
+let current = Point { orb: 1, sat: 4 };
+let target = Address::Satellite(Point { orb: 2, sat: 4 });
+let hop = algorithm.route(current, target, time_s);
+
+match hop {
+    Hop::Isl(direction) => forward_on_isl(direction, packet).await?,
+    Hop::Local => deliver_to_local_endpoint(packet).await?,
+    Hop::Ground => write_to_ground_link(packet).await?,
+    Hop::Unreachable => hold_or_drop(packet)?,
+}
+\end{lstlisting}
+
+\subsection{Behaviour}
+
+\paragraph{Torus Topology.}
+
+A \emph{two-dimensional torus} is a grid whose edges wrap. One axis is the
+orbital plane index and the other is the satellite index within the plane.
+Moving past the last index wraps to the first index. This model is the +Grid
+topology described in the SpaceCoMP paper: each satellite has two neighbours in
+its plane and two neighbours in adjacent planes.
+
+\paragraph{Route Choice.}
+
+The active strategy preserves minimum hop count and chooses where to take
+cross-plane hops. Cross-plane distances vary during the orbit because orbital
+planes converge near the poles and separate near the equator. The strategy
+prefers cross-plane hops where the physical links are shorter.
+
+\paragraph{Ground Gateways.}
+
+A \emph{ground station} is a terrestrial communication endpoint. It is not
+always reachable from every satellite. A \emph{gateway table} maps ground
+stations to visible satellites. For SpaceCoMP, this is the network counterpart
+of the LOS node in the paper.
+
+\Needspace{14\baselineskip}
+\subsection{Implementation}
+
+\begin{longtable}{M{0.24\textwidth} M{0.64\textwidth}}
+\toprule
+\textbf{Concept} & \textbf{Rust code} \\
+\midrule
+\endhead
+Router application & \pathcode{apps/router/fsw/src/lib.rs} \\
+Address model & \pathcode{crates/leodos-protocols/src/network/isl/address.rs} \\
+Torus model & \pathcode{crates/leodos-protocols/src/network/isl/torus.rs} \\
+Routing module & \pathcode{crates/leodos-protocols/src/network/isl/routing/mod.rs} \\
+Distance strategy & \pathcode{crates/leodos-protocols/src/network/isl/routing/algorithm/distance_minimizing.rs} \\
+Gateway table & \pathcode{crates/leodos-protocols/src/network/isl/routing/algorithm/gateway.rs} \\
+\bottomrule
+\end{longtable}
+
+\section{Layer 4: Core Flight System Integration}
+
+Inside one satellite process, packets have to move between the SpaceCoMP
+application and the router application. cFS supplies the local messaging and
+bounded memory services that make this process-level integration work.
+
+\emph{Core Flight System (cFS)} is a flight-software host environment used by
+the local SpaceCoMP setup. \emph{Core Flight Executive (cFE)} is a reusable
+executive layer inside cFS. In this stack, cFS hosts the SpaceCoMP application
+and router applications. The cFE services used here are Software Bus messaging,
+memory pools, and runtime services.
+
+The \emph{cFS layer} is a local process integration point. It carries packets
+between applications running in the same flight-software process and allocates
+bounded transport buffers. Inter-satellite forwarding remains a router
+decision, but cFS provides the local services used by the router and SpaceCoMP
+applications.
+
+\subsection{Interface}
+
+On each satellite, the SpaceCoMP application and the router run as cFS
+applications. They exchange transport packets by publishing and receiving cFS
+Software Bus messages. SpaceCoMP publishes outbound packets on the configured
+router transmit topic. The router publishes inbound packets on the configured
+router receive topic.
+
+A \emph{topic} is a local message stream identified by a message ID.
+\code{SpaceCompConfig} is the startup configuration that tells the SpaceCoMP
+node which Software Bus topics to use, which constellation geometry to plan
+against, which SRSPP retransmission timeout to use, and which CCSDS Application
+Process Identifier (APID) to put in SpaceCoMP packets.
+
+\begin{lstlisting}[style=rustblock]
+pub struct SpaceCompConfig {
+    pub num_orbits: u8,
+    pub num_sats: u8,
+    pub altitude_m: f32,
+    pub inclination_deg: f32,
+    pub apid: Apid,
+    pub rto_ms: u32,
+    pub router_send_topic: u16,
+    pub router_recv_topic: u16,
+}
+\end{lstlisting}
+
+At startup, the cFS application also passes a \emph{cFE memory pool} to the
+SpaceCoMP node. Satellite-side SRSPP endpoints allocate transport buffers from
+that pool instead of using unbounded process allocation.
+
+\begin{lstlisting}[style=rustblock]
+impl<F, S, R> SpaceCompNode<F, S, R> {
+    pub fn start<A: SpaceComp>(self, pool: MemPool) -> !
+}
+\end{lstlisting}
+
+\subsection{Examples}
+
+For outbound traffic, SpaceCoMP hands a message to SRSPP. The SRSPP endpoint
+publishes the resulting transport packets on the router transmit topic. The
+router reads that topic and forwards each packet over the outgoing link selected
+by the routing layer. For inbound traffic, the router publishes received
+transport packets on the router receive topic, where the SpaceCoMP endpoint can
+continue stream reassembly.
+
+\Needspace{12\baselineskip}
+\begin{lstlisting}[style=rustblock]
+let config = SpaceCompConfig::builder()
+    .num_orbits(num_orbits)
+    .num_sats(num_sats)
+    .altitude_m(altitude_m)
+    .inclination_deg(inclination_deg)
+    .apid(spacecomp_apid)
+    .rto_ms(1000)
+    .router_send_topic(router_send_topic)
+    .router_recv_topic(router_recv_topic)
+    .build();
+
+SpaceCompNode::builder()
+    .app_fn(|| Ok(MyApp))
+    .config(config)
+    .build()
+    .start(pool);
+\end{lstlisting}
+
+\subsection{Behaviour}
+
+\paragraph{Software Bus.}
+
+The \emph{Software Bus} is local to one cFS process. SpaceCoMP publishes
+outbound transport packets to the router topic. The router publishes inbound
+transport packets to the SpaceCoMP topic.
+
+\paragraph{Memory Pools.}
+
+SpaceCoMP and SRSPP use bounded data structures: sender windows, receive
+buffers, role queues, and router queues. Satellite-side SRSPP buffers are
+allocated from a cFE memory pool.
+
+\paragraph{Runtime.}
+
+The Rust cFS runtime polls asynchronous SpaceCoMP and router tasks inside cFS.
+cFS owns the process, Software Bus, and memory-pool services.
+
+\Needspace{14\baselineskip}
+\subsection{Implementation}
+
+\begin{longtable}{M{0.24\textwidth} M{0.64\textwidth}}
+\toprule
+\textbf{Concept} & \textbf{Rust code} \\
+\midrule
+\endhead
+Rust cFS wrapper crate & \pathcode{crates/leodos-libcfs/src/lib.rs} \\
+Memory pool wrapper & \pathcode{crates/leodos-libcfs/src/cfe/es/pool.rs}:\code{MemPool} \\
+Software Bus message ID & \pathcode{crates/leodos-libcfs/src/cfe/sb/msg.rs}:\code{MsgId} \\
+Software Bus pipe & \pathcode{crates/leodos-libcfs/src/cfe/sb/pipe.rs}:\code{Pipe} \\
+SpaceCoMP config & \pathcode{crates/leodos-spacecomp/src/config.rs}:\code{SpaceCompConfig} \\
+Async runtime & \pathcode{crates/leodos-libcfs/src/runtime/mod.rs} \\
+NASA cFS reference & \href{https://github.com/nasa/cFS}{NASA cFS project} \\
+\bottomrule
+\end{longtable}
+
+\section{Layer 5: Local Dockerized cFS Environment}
+
+After the router has selected an outgoing link, the local setup needs a concrete
+host-side representation of that link. It is not a radio device in this
+environment; it is a UDP socket connected to another local process.
+
+A \emph{local Dockerized cFS environment} is an execution setup used to run the
+SpaceCoMP stack on a development machine. It represents each simulated
+satellite as a cFS process in a Docker container. \emph{Docker} is a container
+runtime used to run those processes with isolated filesystems and network
+ports. Each process contains a SpaceCoMP application and a router application.
+
+This layer defines the local links used by the cFS router application. A
+\emph{local link} is a per-hop connection between one router process and a
+neighbouring router process or ground station process. SpaceCoMP, SRSPP, and
+routing data structures remain the same; ISL and ground links are represented
+by UDP sockets on localhost.
+
+\subsection{Interface}
+
+The local Dockerized setup connects router processes with UDP sockets on
+localhost. When a router starts, it creates one UDP link for each torus
+direction it may forward to, plus one ground-facing link. Each link binds a
+local socket and stores the remote socket address for the neighbouring process.
+The routing layer chooses a direction; the local link writes the packet to the
+UDP socket for that direction.
+
+A \emph{local link interface} is the UDP-over-localhost representation of one
+per-hop link in the local test environment.
+
+\begin{lstlisting}[style=rustblock]
+pub struct UdpDatalink;
+
+impl UdpDatalink {
+    pub fn bind(local: SocketAddr, remote: SocketAddr) -> Result<Self, CfsError>;
+}
+\end{lstlisting}
+
+\subsection{Examples}
+
+In a three-by-three local constellation, each router process creates UDP links
+for north, south, east, west, and ground. A packet routed east is written to the
+east UDP link for that process. A packet routed to ground is written to the
+ground-facing UDP link if the gateway table says this satellite is currently a
+gateway for the requested station.
+
+\Needspace{5\baselineskip}
+\begin{lstlisting}[style=rustblock]
+let mut east = UdpDatalink::bind(local_east, remote_east)?;
+let mut ground = UdpDatalink::bind(local_ground, remote_ground)?;
+
+east.write(packet).await?;
+let len = ground.read(&mut buf).await?;
+\end{lstlisting}
+
+\subsection{Behaviour}
+
+\paragraph{Process Model.}
+
+A \emph{Dockerized cFS process} corresponds to one simulated satellite. The
+process identity determines the cFS spacecraft ID, routing address, and
+SpaceCoMP placement point.
+
+\paragraph{Gateway Table.}
+
+The local environment generates a ground-station table for the router. The
+table is the source for ground reachability in this setup. Routing uses it when
+the final address is a ground station.
+
+\paragraph{End-to-End Example.}
+
+\emph{WordCount} is an end-to-end example application for this local stack. It
+is not part of the SpaceCoMP model. A WordCount run covers job submission, role
+assignment, SRSPP transport, inter-satellite routing, cFS integration, and local
+UDP links.
+
+\Needspace{14\baselineskip}
+\subsection{Implementation}
+
+\begin{longtable}{M{0.24\textwidth} M{0.64\textwidth}}
+\toprule
+\textbf{Concept} & \textbf{Rust code} \\
+\midrule
+\endhead
+Local smoke target & \pathcode{Makefile}:\code{spacecomp-wordcount-smoke} \\
+Router app & \pathcode{apps/router/fsw/src/lib.rs} \\
+UDP link implementation & \pathcode{crates/leodos-protocols/src/datalink/link/cfs/udp.rs}:\code{UdpDatalink} \\
+ISL UDP link builder & \pathcode{apps/router/fsw/src/lib.rs}:\code{isl\_link} \\
+Ground UDP link builder & \pathcode{apps/router/fsw/src/lib.rs}:\code{ground\_link} \\
+Ground table definition & \pathcode{apps/router/fsw/tables/router_ground.h} \\
+WordCount example & \pathcode{apps/spacecomp_wordcount/fsw/src/lib.rs} \\
+\bottomrule
+\end{longtable}
+
+\end{document}
