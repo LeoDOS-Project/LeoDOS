@@ -75,7 +75,7 @@ endif
 
 # The "LOCALTGTS" defines the top-level targets that are implemented in this makefile
 # Any other target may also be given, in that case it will simply be passed through.
-LOCALTGTS := doc usersguide osalguide prep all clean install distclean test lcov check docker-build docker-prep docker-all docker-install docker-run docker-shell docker-test cfs-test spacecomp-wordcount-smoke nos3-demo-build nos3-demo-up nos3-demo-down eosim-gen
+LOCALTGTS := doc usersguide osalguide prep all clean install distclean test lcov check docker-build docker-prep docker-all docker-install docker-run docker-shell docker-test cfs-test spacecomp-coverage spacecomp-wordcount-smoke nos3-demo-build nos3-demo-up nos3-demo-down eosim-gen
 OTHERTGTS := $(filter-out $(LOCALTGTS),$(MAKECMDGOALS))
 
 # As this makefile does not build any real files, treat everything as a PHONY target
@@ -238,6 +238,13 @@ cfs-coverage:
 		"CFE_DIR=/cFS/cfe OSAL_DIR=/cFS/osal PSP_DIR=/cFS/psp BUILD_DIR=/cFS/build \
 		 cargo llvm-cov -p leodos-libcfs -p leodos-protocols \
 		   --features=cfs-stubs $(COV_MODE) -- --test-threads=1"
+
+spacecomp-coverage:
+	docker compose run --rm cfs-build bash -lc \
+		"rustup toolchain install nightly --profile minimal >/dev/null && \
+		 CFE_DIR=/cFS/cfe OSAL_DIR=/cFS/osal PSP_DIR=/cFS/psp BUILD_DIR=/cFS/build \
+		 cargo +nightly llvm-cov -p leodos-spacecomp \
+		   --features=cfs --summary-only --branch -- --test-threads=1"
 
 check:
 	cd crates/leodos-analysis && cargo check --tests

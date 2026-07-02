@@ -1007,8 +1007,8 @@ messages, and decodes the returned counts.
 \section{Testing}
 
 SpaceCoMP is tested through Rust unit and integration tests, Rust tests linked
-against cFS stubs, an end-to-end WordCount test, and coverage reports for the
-tests that use cFS stubs.
+against cFS stubs, an end-to-end WordCount test, and coverage for the
+SpaceCoMP crate.
 
 \subsection{Rust Unit and Integration Tests}
 
@@ -1057,23 +1057,23 @@ ground tool prints a word-count result.
 
 \subsection{Coverage}
 
-Coverage for Rust tests linked against cFS stubs is generated with:
+Coverage for SpaceCoMP is generated with:
 
 \begin{lstlisting}[style=textblock]
-make cfs-coverage
+make spacecomp-coverage
 \end{lstlisting}
 
-This command runs \code{cargo llvm-cov} for \code{leodos-libcfs} and
-\code{leodos-protocols}. By default, the report gives line and function
-coverage. When branch coverage is enabled, the report also gives branch
-coverage. Line coverage is the percentage of source lines executed at least
-once. Function coverage is the percentage of functions called at least once.
-Branch coverage is the percentage of conditional branches taken.
+This command runs \code{cargo llvm-cov} for \code{crates/leodos-spacecomp/}
+with the cFS feature enabled. The report is limited to the source files in that
+crate. Protocol code and cFS wrapper code are tested separately and are not
+included in these percentages.
 
-For commit \code{a7a2d11}, the report with branch coverage enabled gives
-56.61\% line coverage, 51.84\% function coverage, and 57.58\% branch coverage
-for \code{leodos-libcfs} and \code{leodos-protocols}. These numbers cover the
-Rust tests linked against cFS stubs and do not include the end-to-end WordCount
-test.
+Line coverage is the percentage of source lines executed at least once.
+Function coverage is the percentage of functions called at least once. Branch
+coverage is the percentage of conditional branches taken.
+
+For commit \code{97ab15c}, the report with branch coverage enabled gives
+52.40\% line coverage, 54.76\% function coverage, and 71.67\% branch coverage.
+These numbers do not include the end-to-end WordCount test.
 
 \end{document}
