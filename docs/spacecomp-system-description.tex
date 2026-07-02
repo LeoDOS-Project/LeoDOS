@@ -260,26 +260,17 @@ pub trait Rx {
 
 \subsection{Error Handling}
 
-SpaceCoMP uses Rust's \code{Result} type for errors that can occur during normal
-operation. Role methods return \code{Result<(), SpaceCompError>}, and the
-transmit and receive channel methods use the same pattern. A receive channel
-uses \code{None} for normal end-of-input; an actual receive error is
-\code{Some(Err(...))}.
+SpaceCoMP reports expected failures as errors rather than panics. Application
+code can fail during Collect, Map, or Reduce, and the runtime can fail while
+communicating, decoding messages, constructing a plan, or handling capacity
+limits.
 
-\code{SpaceCompError} is the common error type at this interface. It covers cFS
-calls, SpaceComp message parsing and construction, transport, planning, bounded
-queues that are full, and buffers that are too small. Most SpaceCoMP code
-propagates these errors with Rust's \code{?} operator, which stops the current
-operation and returns the error to its caller.
-
-If application code returns an error from Collect, Map, or Reduce, SpaceCoMP
-logs the error and keeps the node running. The failed role call does not send
-the normal completion signal. The dispatcher treats malformed incoming messages
-as job errors rather than node failures: unreadable headers are ignored;
-invalid job or assignment payloads, missing job state, and full fixed-size job
-tables are logged and skipped. Startup and transport setup errors are different
-because they prevent the node from dispatching work; those errors are logged
-when the node exits.
+When a role fails, SpaceCoMP logs the error and keeps the node running. The
+failed role is not marked complete, so downstream phases do not treat partial
+output as a finished stream. Malformed or inconsistent messages affect the job
+they belong to instead of taking down the node. Errors that prevent startup or
+communication setup are fatal for that node instance and are logged when it
+exits.
 
 \subsection{Node Runtime}
 
