@@ -6,6 +6,7 @@
 \usepackage{array}
 \usepackage{amsmath}
 \usepackage{booktabs}
+\usepackage{colortbl}
 \usepackage{float}
 \usepackage{hyperref}
 \usepackage{listings}
@@ -16,7 +17,7 @@
 \usepackage{upquote}
 \usepackage{xcolor}
 
-\usetikzlibrary{positioning}
+\usetikzlibrary{arrows.meta,positioning}
 
 \hypersetup{
   colorlinks=true,
@@ -25,9 +26,11 @@
 }
 
 \newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\cratelink}[2]{\href{https://crates.io/crates/#1}{\code{#2}}}
 \newcommand{\pathcode}[1]{\nolinkurl{#1}}
+\newcommand{\rusttype}[1]{\texttt{\textcolor{codetype}{#1}}}
 \newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
-\newcolumntype{M}[1]{>{\raggedright\arraybackslash\tiny}p{#1}}
+\newcolumntype{M}[1]{>{\raggedright\arraybackslash}p{#1}}
 \setcounter{secnumdepth}{2}
 \setcounter{tocdepth}{2}
 
@@ -43,6 +46,7 @@
 \definecolor{layerorange}{HTML}{FFE8D6}
 \definecolor{layerpurple}{HTML}{EDE7FF}
 \definecolor{layergray}{HTML}{F1F3F5}
+\definecolor{layerred}{HTML}{FFE1E1}
 
 \lstdefinelanguage{Rust}{
   morekeywords={
@@ -50,8 +54,8 @@
     self,Self,struct,trait,type,use,where,while
   },
   morekeywords=[2]{
-    Address,AlwaysReachable,GeoAoi,Job,MyApp,NoStore,Result,Rx,SpaceComp,
-    SpaceCompError,SpaceCompNode,Tx
+    Address,AssignmentSolver,GeoAoi,Job,MemPool,MyApp,ReducerPlacement,Result,
+    Rx,SpaceComp,SpaceCompConfig,SpaceCompError,SpaceCompNode,Tx,Option,u8,usize
   },
   sensitive=true,
   morecomment=[l]{//},
@@ -95,75 +99,120 @@
 \begin{document}
 \maketitle
 
+\section{Introduction}
+
+\subsection{Motivation}
+
+Earth observation has moved from offline scientific analysis toward services
+that governments, emergency responders, and industry depend on. These services
+use satellite imagery to monitor floods, fires, agriculture, infrastructure,
+climate, and maritime activity. At the same time, constellations are growing
+and sensors are improving. Satellites observe larger areas, at higher cadence,
+and at higher resolution, which means that the amount of raw imagery available
+in orbit keeps increasing.
+
+More raw data is useful only if it becomes timely information. For
+time-critical applications, this document uses \emph{live} to mean answers in
+seconds to minutes, not hours to days. Some Earth-observation questions tolerate
+delay: after a disaster, long-term damage assessment and reconstruction planning
+may happen over weeks to months. Other questions lose value quickly. During
+active floods and wildfires, a useful answer may be which road is still open,
+where the front is moving, and who needs warning right now.
+
+\subsection{Downlink Bottleneck}
+
+LEO satellites move relative to Earth and pass over a given ground station only
+for short intervals. Between those contacts, satellites may collect data, but
+they cannot downlink through that station. During a contact, link capacity and
+pass duration limit the amount of data transferred. A satellite constellation
+may therefore collect more imagery than it sends to ground in time for live use.
+
+This bottleneck means that data may wait in orbit until a future contact, and
+some observations may not be downlinked at all. If all raw imagery must be
+downlinked before any useful computation starts, then live applications are
+constrained by the slowest part of the path: contact availability and raw-data
+volume.
+
+\subsection{Opportunity}
+
+Two technical changes make a different design possible. First, satellite
+computers are increasingly capable of running meaningful onboard processing,
+including image-processing and machine-learning workloads. Second,
+inter-satellite links let satellites exchange data inside the constellation
+instead of treating each spacecraft as an isolated source of imagery.
+
+Together, onboard compute and inter-satellite links make it possible to process
+data where it is collected in orbit, move intermediate results through the
+constellation, and downlink only the final compressed result through a satellite
+that has line of sight to ground.
+\Needspace{3\baselineskip}
+The remaining challenge is not whether live
+Earth observation is technically possible, but how to make it programmable: how
+to describe an application whose work is distributed across satellites and whose
+result must still reach ground in time.
+
+\subsection{SpaceCoMP}
+
+\emph{SpaceCoMP} (Space Collect-MapReduce Processing) is a programming model
+for live Earth observation in satellite constellations. The goal is to let a
+programmer describe one distributed application instead of writing separate
+programs for acquisition, processing, coordination, routing, and result
+delivery.
+
+SpaceCoMP takes inspiration from MapReduce. In MapReduce, the programmer writes
+functions for processing input partitions and combining intermediate results,
+while the system handles partitioning, parallel execution, and data movement.
+SpaceCoMP keeps that principle but adapts it to Earth observation: input data is
+not already stored in a data center; it is acquired by satellites as they observe
+an area of interest. A SpaceCoMP application therefore provides three role
+methods: Collect, Map, and Reduce. SpaceCoMP assigns those roles to satellites,
+moves data between them, and routes the final result back to ground.
+
+\subsection{Document Overview}
+
+The remainder of this document is structured as follows. Section 2 describes
+the SpaceCoMP programming model: jobs, roles, and application logic. Section 3
+describes the Rust interface used by SpaceCoMP applications and ground-side job
+submission. Section 4 gives a minimal example of a SpaceCoMP application.
+Section 5 describes the system model: constellation layout, communication
+assumptions, execution, link protection, and software updates. Section 6
+describes the protocols used to carry jobs through the constellation: plan
+construction, lifecycle, messages, packets, frames, routing, reliable delivery,
+and link protection. Section 7 describes the LeoDOS implementation and the
+relevant repository paths. Section 8 describes local simulation for debugging
+and testing.
+
 \section{Programming Model}
 
-\emph{Space Collect-MapReduce Processing (SpaceCoMP)} is a distributed
-processing model for satellite constellations in \emph{low Earth orbit (LEO)}.
-A LEO satellite moves quickly relative to the ground and usually has only short
-contact windows with a ground station. The practical consequence is that a
-constellation may collect far more sensor data than it can immediately downlink.
-SpaceCoMP addresses that mismatch by processing data in orbit and returning a
-smaller result.
+In SpaceCoMP, a user requests a computation by submitting a \emph{job} through
+ground infrastructure. The job names an \emph{AOI (area of interest)}, a
+geographic rectangle on Earth, and SpaceCoMP executes that job by assigning
+selected satellites to three roles: \emph{collector}, \emph{mapper}, and
+\emph{reducer}.
 
-SpaceCoMP extends \emph{MapReduce}, a model where Map functions transform
-independent input partitions and a Reduce function combines the intermediate
-results. SpaceCoMP adds a Collect phase because Earth-observation input is not
-already sitting in a data store. It is acquired by satellites that pass over the
-requested region.
+Application code is organized around three methods: \emph{Collect},
+\emph{Map}, and \emph{Reduce}. Collect acquires input for one assigned partition of the
+AOI. Map processes one collector output independently. Reduce receives the
+mapper outputs and emits the final result.
 
-A \emph{job} is a request for one SpaceCoMP computation. It names an
-\emph{area of interest (AOI)}, which is a geographic rectangle on Earth, and it
-describes the expected data volume and processing cost. A \emph{coordinator} is
-the satellite that receives the job and turns it into role assignments. A
-\emph{collector} acquires the input assigned to one partition of the AOI. A
-\emph{mapper} processes collector data independently. A \emph{reducer}
-aggregates mapper outputs and emits the final result.
-
-\begin{figure}[H]
-\centering
-\begin{tikzpicture}[
-  scale=0.70,
-  transform shape,
-  box/.style={draw=black!45, rounded corners=2pt, minimum height=8mm, align=center, font=\small},
-  sat/.style={box, fill=layergreen, minimum width=25mm},
-  ground/.style={box, fill=layerblue, minimum width=30mm},
-  flow/.style={->, draw=black!55, thick}
-]
-\node[ground] (groundin) {Ground\\job};
-\node[sat, right=10mm of groundin] (coord) {Coordinator\\plan};
-\node[sat, right=12mm of coord, yshift=9mm] (col1) {Collector};
-\node[sat, right=12mm of coord, yshift=-9mm] (col2) {Collector};
-\node[sat, right=11mm of col1] (map1) {Mapper};
-\node[sat, right=11mm of col2] (map2) {Mapper};
-\node[sat, right=13mm of map1, yshift=-9mm] (red) {Reducer};
-\node[ground, right=10mm of red] (groundout) {Ground\\result};
-\draw[flow] (groundin) -- (coord);
-\draw[flow] (coord) -- node[above, font=\scriptsize] {assign} (col1);
-\draw[flow] (coord) -- node[below, font=\scriptsize] {assign} (col2);
-\draw[flow] (col1) -- node[above, font=\scriptsize] {data} (map1);
-\draw[flow] (col2) -- node[below, font=\scriptsize] {data} (map2);
-\draw[flow] (map1) -- node[above, font=\scriptsize] {intermediate} (red);
-\draw[flow] (map2) -- node[below, font=\scriptsize] {intermediate} (red);
-\draw[flow] (red) -- (groundout);
-\end{tikzpicture}
-\caption{SpaceCoMP job model. The coordinator assigns roles; data then flows
-from collectors to mappers, from mappers to the reducer, and from the reducer to
-ground.}
-\end{figure}
-
-The coordinator does not run the application computation by itself. Its job is
-to choose where the computation should run. It projects the AOI onto the
-constellation grid, selects collector satellites, selects mapper satellites,
-chooses one reducer, and assigns each collector to a mapper. The application
-logic remains the same on every satellite; the role assigned for a particular
-job determines which function is called on that satellite.
+Every satellite runs the same application binary. For each job, the assigned
+role determines which application method is called on that satellite. The
+result produced by Reduce is routed back toward ground through a satellite that
+has line of sight to a ground station.
 
 \section{Interface}
 
-A SpaceCoMP application is written by implementing the SpaceCoMP interface for a
-Rust type and giving a constructor for that type to the SpaceCoMP runtime. The
-runtime owns communication, role assignment, addressing, and delivery. The
-application implements the computation performed by the three roles.
+At the interface level, application code implements the role methods, satellite
+startup code creates a \code{SpaceCompNode} for that implementation, and
+ground-side code submits jobs and waits for results.
+
+\subsection{Application Logic}
+
+A SpaceCoMP application is written in Rust. It implements the
+\code{SpaceComp} trait and gives the runtime a constructor for that
+implementation. The runtime handles role assignment, addressing, packet
+transport, and stream completion. The implementation defines the computation
+performed by the three roles.
 
 \Needspace{10\baselineskip}
 \begin{lstlisting}[style=rustblock]
@@ -175,44 +224,71 @@ pub trait SpaceComp {
 }
 \end{lstlisting}
 
-The Collect method receives a transmit handle and sends the bytes collected for
-one assigned partition. The Map method receives one input chunk and sends the
-mapped output. The Reduce method receives a stream of mapper outputs and sends
-the final result. A \emph{transmit handle} is the output stream passed to a
-role. A \emph{receive handle} is the input stream passed to the reducer. For
-ordinary byte-oriented applications, the relevant handle methods are:
+An application implements that trait for its own type:
+
+\begin{lstlisting}[style=rustblock]
+impl SpaceComp for MyApp {
+    async fn collect(&mut self, tx: impl Tx) -> Result<(), SpaceCompError> { ... }
+    async fn map(&mut self, data: &[u8], tx: impl Tx) -> Result<(), SpaceCompError> { ... }
+    async fn reduce(&mut self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError> { ... }
+}
+\end{lstlisting}
+
+In the Collect method, the application receives a transmit channel and sends the
+bytes collected for one assigned partition. In the Map method, it receives one
+input chunk and sends the mapped output. In the Reduce method, it receives a
+stream of mapper outputs and sends the final result.
+
+\subsection{Channels}
+
+In the Rust signatures, \code{impl Tx} is a \emph{transmit channel}: the output
+stream passed to a role. \code{impl Rx} is a \emph{receive channel}: the input
+stream passed to the reducer. For byte-oriented applications, the relevant
+channel methods are:
 
 \begin{lstlisting}[style=rustblock]
 pub trait Tx {
     async fn send(&mut self, data: &[u8]) -> Result<(), SpaceCompError>;
     async fn done(&mut self) -> Result<(), SpaceCompError>;
     fn partition_id(&self) -> u8;
-    // Batched record helpers are omitted here.
 }
 
 pub trait Rx {
     async fn recv(&mut self, buf: &mut [u8]) -> Option<Result<usize, SpaceCompError>>;
-    // Typed receive helpers are omitted here.
 }
 \end{lstlisting}
 
-The application supplies its implementation by constructing a SpaceCoMP node.
-The node creates the application value after startup synchronization and
-calls the role methods when assignments arrive.
+\subsection{Node Runtime}
+
+A SpaceCoMP node is the runtime instance on one satellite. The node is
+constructed with the application implementation and the runtime inputs needed
+to deliver role data.
 
 \begin{lstlisting}[style=rustblock]
 let node = SpaceCompNode::builder()
     .app_fn(|| Ok(MyApp::new()))
     .config(config)
-    .store(NoStore)
-    .reachable(AlwaysReachable)
+    .pool(pool)
+    .store(store)
+    .reachable(reachable)
     .build();
 
-node.start::<MyApp>(pool);
+node.start::<MyApp>();
 \end{lstlisting}
 
-The ground side submits a job request. The job is the user-facing data
-structure; the execution plan derived from it is internal to the coordinator.
+\code{app\_fn} constructs the application value used when this satellite is
+assigned a role. \code{config} describes the local node and constellation
+parameters used by the runtime. \code{pool} provides bounded packet storage for
+transport. \code{store} holds outbound data that cannot be sent immediately.
+\code{reachable} answers whether a destination is currently reachable. When a
+role assignment arrives, the runtime creates the application value using
+\code{app\_fn} and calls the matching role method.
+
+\subsection{Job Submission}
+
+Ground-side code creates a job and sends it to one coordinator satellite. The
+job is the user-facing data structure; the coordinator keeps role assignment
+and routing details inside the SpaceCoMP runtime.
 
 \begin{lstlisting}[style=rustblock]
 let job = Job::builder()
@@ -222,21 +298,52 @@ let job = Job::builder()
     .reduce_processing_factor(1.0)
     .map_reduction_factor(2.0)
     .reduce_reduction_factor(4.0)
+    .ascending_only(false)
+    .solver(AssignmentSolver::Hungarian)
+    .reducer_placement(ReducerPlacement::CenterOfAoi)
     .build();
 \end{lstlisting}
 
-The AOI tells the coordinator which part of Earth the job concerns. The data
-volume estimates how much input each collector will produce. The processing
-factors describe relative compute cost in the Map and Reduce phases. The
-reduction factors describe how much smaller the data becomes after each phase.
+\code{geo\_aoi} tells the coordinator which part of Earth the job concerns.
+\code{data\_volume\_bytes} estimates how much input each Collect task will
+produce. Processing factors and reduction factors are planning estimates: they
+help the coordinator estimate work, communication volume, and output size for
+the Map and Reduce phases. \code{ascending\_only} restricts collector selection
+to the ascending part of the constellation when needed. \code{solver} selects
+the collector-to-mapper assignment solver. \code{reducer\_placement} selects
+where the reducer should run.
+
+To start a job, ground-side code assigns a job identifier, selects a coordinator
+satellite, sends the job as a \code{SubmitJob} message, and waits for
+\code{JobResult} messages with the same job identifier. The job identifier is the
+correlation value that ties the submitted job to the returned result.
+
+\begin{lstlisting}[style=rustblock]
+let job_id = 1;
+let coordinator = Address::satellite(orb, sat);
+let mut buf = [0u8; SpaceCompMessage::HEADER_SIZE + size_of::<Job>()];
+
+let submit = SpaceCompMessage::builder()
+    .buffer(&mut buf)
+    .message_type(SpaceCompMessageType::SubmitJob)
+    .job_id(job_id)
+    .payload_len(size_of::<Job>())
+    .build()?;
+
+submit.payload_mut().copy_from_slice(job.as_bytes());
+sender.send(coordinator, submit.as_bytes()).await?;
+\end{lstlisting}
+
+The returned \code{JobResult} uses the same \code{job\_id}, which lets
+ground-side code match the result to the submitted job.
 
 \section{Example}
 
-This example uses a minimal application type named \code{MyApp}. The Collect
-method reads the assigned partition, the Map method transforms one chunk, and
-the Reduce method combines all mapper outputs. The example names helper
-functions such as \code{read\_partition} and \code{transform}; those are
-application-specific and are not part of SpaceCoMP.
+The code below defines a minimal application type named \code{MyApp}. Its
+Collect method reads the assigned partition, its Map method transforms one
+chunk, and its Reduce method combines all mapper outputs. Helper functions such
+as \code{read\_partition} and \code{transform} are application code, not
+SpaceCoMP interface methods.
 
 \Needspace{16\baselineskip}
 \begin{lstlisting}[style=rustblock]
@@ -271,44 +378,30 @@ impl SpaceComp for MyApp {
 }
 \end{lstlisting}
 
-The flight-software application gives this type to the SpaceCoMP node. Every
-satellite can run the same binary; for a given job, only the satellites selected
-by the coordinator receive role assignments.
-
-\begin{lstlisting}[style=rustblock]
-SpaceCompNode::builder()
-    .app_fn(|| Ok(MyApp::new()))
-    .config(config)
-    .store(NoStore)
-    .reachable(AlwaysReachable)
-    .build()
-    .start::<MyApp>(pool);
-\end{lstlisting}
-
-A job submitter then sends a job to a coordinator. The local end-to-end example
-uses a ground tool to build the same kind of request and wait for the result.
-
-\begin{lstlisting}[style=textblock]
-leodos-executor --coordinator-orb 0 --coordinator-sat 1 send \
-    --west 17.5 --south 58.5 --east 18.5 --north 59.5 \
-    --data-volume 4096 --job-id 1
-\end{lstlisting}
-
 \section{System Model}
 
-The SpaceCoMP system model has three kinds of participants: satellites, ground
+SpaceCoMP has three kinds of participants: satellites, ground
 stations, and users on the ground. A \emph{ground station} is a terrestrial
 communication site. A \emph{user} submits jobs through ground infrastructure and
 receives results there. A \emph{satellite} runs the flight software that hosts
-SpaceCoMP, routing, transport, and local platform services.
+SpaceCoMP and the communication services needed by the constellation.
+
+\subsection{Constellation}
+
+A \emph{Walker Delta constellation} is a regular arrangement of orbital planes
+with evenly spaced satellites in each plane. SpaceCoMP models that structure as
+a regular grid of inter-satellite links: every satellite has a north and south
+neighbour in its orbital plane and an east and west neighbour in adjacent
+orbital planes. The grid wraps in both dimensions, so the first and last
+orbital planes are neighbours, and the first and last satellites in one plane
+are also neighbours.
 
 \begin{figure}[H]
 \centering
 \begin{tikzpicture}[
   sat/.style={draw=black!45, circle, minimum size=8mm, font=\scriptsize, fill=layergreen},
-  gs/.style={draw=black!45, rounded corners=2pt, minimum width=25mm, minimum height=8mm, fill=layerblue, font=\small},
   link/.style={draw=black!45, thick},
-  los/.style={draw=blue!55!black, thick, dashed}
+  wrap/.style={draw=black!45, thick, dotted}
 ]
 \foreach \x in {0,1,2,3} {
   \foreach \y in {0,1,2} {
@@ -325,203 +418,602 @@ SpaceCoMP, routing, transport, and local platform services.
     \draw[link] (s\x\y) -- (s\x\the\numexpr\y+1\relax);
   }
 }
-\draw[link, dotted] (s00) to[bend left=30] (s30);
-\draw[link, dotted] (s02) to[bend right=30] (s32);
-\draw[link, dotted] (s00) to[bend right=30] (s02);
-\draw[link, dotted] (s30) to[bend left=30] (s32);
-\node[gs, below=14mm of s21] (g) {Ground station};
-\draw[los] (g) -- (s21);
-\node[font=\scriptsize, blue!55!black, right=2mm of g] {line of sight};
+\foreach \y in {0,1,2} {
+  \draw[wrap] (s0\y.west) -- ++(-7mm,0);
+  \draw[wrap] (s3\y.east) -- ++(7mm,0);
+}
+\foreach \x in {0,1,2,3} {
+  \draw[wrap] (s\x0.north) -- ++(0,6mm);
+  \draw[wrap] (s\x2.south) -- ++(0,-6mm);
+}
 \end{tikzpicture}
-\caption{Abstract +GRID model. Satellites form a four-neighbour torus. The
-dashed link is the line-of-sight relation defined under Communication.}
+\caption{Abstract grid inter-satellite topology. Solid lines are neighbouring
+satellite links; dotted continuations show that the grid wraps into a torus.}
 \end{figure}
 
-\paragraph{Constellation.}
-A \emph{Walker Delta constellation} is a regular arrangement of orbital planes
-with evenly spaced satellites in each plane. SpaceCoMP models that structure as
-a \emph{+GRID inter-satellite network}: every satellite has a north and south
-neighbour in its orbital plane and an east and west neighbour in adjacent
-orbital planes. The grid wraps in both dimensions, so the first and last orbital
-planes are neighbours, and the first and last satellites in one plane are also
-neighbours.
+\subsection{Communication}
 
-\paragraph{Communication.}
-An \emph{inter-satellite link (ISL)} is a communication link between two
-satellites. A satellite can send directly only to its ISL neighbours and to a
-visible ground station. A \emph{line-of-sight (LOS)} relation exists when a
+An \emph{ISL (inter-satellite link)} is a communication link between two
+satellites. A satellite has direct communication links only to its ISL
+neighbours and to a visible ground station. A \emph{LOS (line-of-sight)}
+relation exists when a
 satellite is above a ground station's configured minimum elevation angle.
 Packets whose destination is not directly reachable are routed through
 neighbouring satellites. A satellite with LOS to a ground station acts as the
 \emph{gateway} for packets moving between the satellite mesh and that station.
 
-\paragraph{Execution.}
+\subsection{Execution}
+
 Every satellite runs the same SpaceCoMP application code. The coordinator's
-plan determines which satellites act as collectors, mappers, and reducer for
-one job. The roles communicate by sending SpaceCoMP messages through the
-transport and routing protocols described in the next section.
+plan determines which satellites act as collectors, mappers, and the reducer
+for one job. SpaceCoMP runs alongside other satellite software.
 
-\paragraph{Protected Links.}
-The intended protected-link model uses \emph{Space Data Link Security (SDLS)}
-at the data-link layer. SDLS protects space data-link frames. A protected link
-is configured with a \emph{security association (SA)},
-which defines the cryptographic service, sequence-number format, and key
-material for that link. In a mesh, the natural model is one SA per protected
-link direction or per protected virtual channel, rather than one symmetric key
-for every possible pair of satellites. That keeps the key inventory
-proportional to the number of configured links. Ground links use the same
-concept between a ground station and the satellite that terminates that
-protected data link.
+\subsection{Link Protection}
 
-The current local SpaceCoMP demo uses unprotected local links. The codebase
-also contains the SDLS processor, Advanced Encryption Standard Galois/Counter
-Mode (AES-GCM) support, key storage, and SDLS Extended Procedures for key and
-SA management. SDLS protects each data-link hop; it does not by itself provide
-end-to-end payload encryption across intermediate routers.
+Links between neighbouring satellites and links between satellites and ground
+stations are encrypted and authenticated using preconfigured symmetric keys,
+which must already be available when SpaceCoMP starts. Key update and
+distribution use the mission's link-security management path.
 
-\paragraph{Software Updates.}
-A \emph{software update package} is a new flight-software binary or associated
-file set intended to replace an application already running on a satellite. A
-system built from the existing communication and reload mechanisms would uplink
-the package to a reachable satellite, forward it through the ISL mesh, verify
-it at recipients, and then ask the flight-software executive to reload the
-application from the new file. LeoDOS already has application reload wrappers
-and an epidemic gossip network primitive. The complete constellation-wide update
-workflow is not part of the current SpaceCoMP demo.
+\subsection{Software Updates}
+
+Each satellite runs a binary that already contains the SpaceCoMP application
+logic. A job does not choose application code; it runs the code already loaded
+on the selected satellites.
+Changing the application logic is a software-update operation: the system
+uplinks the new application binary and associated file set to a reachable
+satellite, forwards it through the ISL mesh to recipient satellites, and
+activates it using the mission's normal software-update mechanism.
 
 \section{Protocols}
 
-\paragraph{Space Packets.}
-The \emph{Consultative Committee for Space Data Systems (CCSDS)} publishes
+This section describes how a SpaceCoMP job becomes role assignments, how
+SpaceComp messages move between nodes, how messages are segmented into packets,
+how packets are carried over links, and how those links are protected.
+
+\subsection{Plan Construction}
+
+After a job reaches the coordinator, the coordinator derives a plan that
+assigns selected satellites to the collector, mapper, and reducer roles. To
+build that plan, the coordinator projects the AOI onto the constellation grid,
+selects collector satellites, selects mapper satellites, chooses one reducer,
+and assigns each collector to a mapper. When a job must avoid unstable
+cross-plane links near the ascending-descending boundary, plan construction
+restricts that job to satellites in the ascending part of the constellation.
+For collector-to-mapper pairing, SpaceCoMP provides a Hungarian solver and a
+Jonker-Volgenant solver for the same linear assignment problem; both minimize
+communication cost between selected collectors and candidate mappers.
+
+The job also specifies reducer placement. \code{LineOfSight} puts the reducer at
+the selected ground gateway to shorten the final downlink path.
+\code{CenterOfAoi} puts the reducer near the center of the AOI to reduce
+mapper-to-reducer traffic. The resulting plan records the selected roles,
+collector-to-mapper assignment, grid-space AOI, reducer placement, and estimated
+job cost.
+
+After planning, the coordinator sends assignments to the selected satellites. A collector
+assignment contains the mapper address and partition identifier. A mapper
+assignment contains the reducer address and the number of collectors whose
+output the mapper must wait for. A reducer assignment contains the
+line-of-sight gateway address and the number of mapper outputs expected by the
+reducer.
+
+\subsection{Job Lifecycle}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  actor/.style={font=\scriptsize},
+  line/.style={draw=black!35},
+  msg/.style={-{Latex[length=2mm]}, draw=black!65}
+]
+\node[actor] (ground) at (0,0) {Ground};
+\node[actor] (coord) at (2.7,0) {Coordinator};
+\node[actor] (collector) at (5.7,0) {Collector};
+\node[actor] (mapper) at (8.5,0) {Mapper};
+\node[actor] (reducer) at (11.2,0) {Reducer};
+
+\foreach \n in {ground,coord,collector,mapper,reducer} {
+  \draw[line] (\n.south) -- ++(0,-8.0);
+}
+
+\draw[msg] (0,-0.7) -- node[above,font=\scriptsize] {SubmitJob} (2.7,-0.7);
+\draw[msg] (2.7,-2.1) -- node[above,font=\scriptsize] {AssignCollector} (5.7,-2.1);
+\draw[msg] (2.7,-2.8) -- node[above,font=\scriptsize] {AssignMapper} (8.5,-2.8);
+\draw[msg] (2.7,-3.5) -- node[above,font=\scriptsize] {AssignReducer} (11.2,-3.5);
+\draw[msg] (5.7,-4.4) -- node[above,font=\scriptsize] {CollectData} (8.5,-4.4);
+\draw[msg] (8.5,-5.1) -- node[above,font=\scriptsize] {MapData} (11.2,-5.1);
+\draw[msg] (5.7,-5.8) -- node[above,font=\scriptsize] {End-of-stream} (8.5,-5.8);
+\draw[msg] (8.5,-6.5) -- node[above,font=\scriptsize] {End-of-stream} (11.2,-6.5);
+\draw[msg] (11.2,-7.2) -- node[above,font=\scriptsize] {JobResult} (2.7,-7.2);
+\draw[msg] (2.7,-7.9) -- node[above,font=\scriptsize] {JobResult} (0,-7.9);
+\end{tikzpicture}
+\caption{SpaceCoMP job lifecycle. The coordinator assigns roles; data then
+flows from collectors to mappers, from mappers to the reducer, and from the
+reducer back toward ground.}
+\end{figure}
+
+SpaceCoMP nodes exchange the following SpaceComp message types while a job runs.
+
+\Needspace{10\baselineskip}
+\begingroup
+\renewcommand{\arraystretch}{1.05}
+\begin{longtable}{M{0.28\textwidth} M{0.62\textwidth}}
+\caption{SpaceComp message types used during a job lifecycle.}\\
+\toprule
+\textbf{Message type} & \textbf{Purpose} \\
+\midrule
+\endhead
+\code{SubmitJob} & Carries the job definition: AOI, data volume, processing factors, reduction factors, and planning flags. \\
+\code{AssignCollector} & Gives the collector its mapper address and partition identifier. \\
+\code{AssignMapper} & Gives the mapper its reducer address and expected collector count. \\
+\code{AssignReducer} & Gives the reducer the line-of-sight gateway address and expected mapper count. \\
+\code{CollectData} & Carries collector output to a mapper. \\
+\code{MapData} & Carries mapper output to the reducer. \\
+\code{CollectDone} & Internal completion marker for the collector-to-mapper edge when sender and receiver are in the same node. \\
+\code{MapDone} & Internal completion marker for the mapper-to-reducer edge when sender and receiver are in the same node. \\
+\code{ResultDone} & Internal completion marker for the result path when sender and receiver are in the same node. \\
+\code{JobResult} & Carries the final output produced by the reducer. \\
+\bottomrule
+\end{longtable}
+\endgroup
+
+Role output is stream-oriented. When an application finishes writing data for a
+role, the transmit channel signals end-of-stream. The receiver does not deliver
+that signal as ordinary application bytes. Instead, the SpaceCoMP runtime uses
+it to update phase state: a mapper waits until all assigned collectors have
+finished, and the reducer waits until all assigned mappers have finished before
+calling the Reduce method. When the sender and receiver are in the same node,
+the runtime uses the corresponding \code{CollectDone}, \code{MapDone}, and
+\code{ResultDone} message type as the equivalent local completion marker.
+
+\subsection{Messages, Packets, and Frames}
+SpaceComp nodes communicate by sending messages. Messages are segmented into
+packets. A transfer frame carries multiple packets on one link.
+
+\Needspace{7\baselineskip}
+\begingroup
+\renewcommand{\arraystretch}{1.05}
+\begin{longtable}{M{0.20\textwidth} M{0.14\textwidth} M{0.50\textwidth}}
+\caption{SpaceComp message format.}\\
+\toprule
+\textbf{Message field} & \textbf{Size} & \textbf{Meaning} \\
+\midrule
+\endhead
+\rowcolor{layerorange}
+Message type & 1 byte & Selects how SpaceCoMP interprets the message payload. \\
+\rowcolor{layerorange}
+Reserved & 1 byte & Reserved for future message-level flags and versioning; set to zero. \\
+\rowcolor{layerorange}
+Job identifier & 2 bytes & Job that the message belongs to. \\
+\rowcolor{layerorange}
+Payload & Variable & Message contents interpreted according to the message type. \\
+\bottomrule
+\end{longtable}
+\endgroup
+
+\Needspace{10\baselineskip}
+\begingroup
+\renewcommand{\arraystretch}{1.05}
+\begin{longtable}{M{0.16\textwidth} M{0.20\textwidth} M{0.10\textwidth} M{0.37\textwidth}}
+\caption{Packet format used below SpaceComp messages and for transport control signals.}\\
+\toprule
+\textbf{Packet layer} & \textbf{Field} & \textbf{Size} & \textbf{Meaning} \\
+\midrule
+\endhead
+\rowcolor{layerblue}
+Space Packet & Packet version & 3 bits & CCSDS Space Packet Protocol version. \\
+\rowcolor{layerblue}
+Space Packet & Packet type & 1 bit & Packet category: telecommand or telemetry. \\
+\rowcolor{layerblue}
+Space Packet & Secondary-header flag & 1 bit & Whether a secondary header follows the primary Space Packet header. \\
+\rowcolor{layerblue}
+Space Packet & APID & 11 bits & Application endpoint used for local delivery after routing. \\
+\rowcolor{layerblue}
+Space Packet & Sequence flags & 2 bits & Space Packet segmentation state. \\
+\rowcolor{layerblue}
+Space Packet & Sequence count & 14 bits & Packet sequence value used by SRSPP. \\
+\rowcolor{layerblue}
+Space Packet & Packet data length & 16 bits & Length of the packet data field minus one. \\
+\rowcolor{layergray}
+cFE telecommand & Function code & 1 byte & cFE command code for this packet path. \\
+\rowcolor{layergray}
+cFE telecommand & Checksum & 1 byte & cFE command checksum. \\
+\rowcolor{layergreen}
+ISL routing & Target address & 2 bytes & Destination satellite or ground station. \\
+\rowcolor{layerpurple}
+SRSPP & Source address & 2 bytes & Sender satellite or ground station. \\
+\rowcolor{layerpurple}
+SRSPP & Version & 2 bits & SRSPP protocol version. \\
+\rowcolor{layerpurple}
+SRSPP & Packet type & 2 bits & SRSPP packet category: data, acknowledgement, or end-of-stream. \\
+\rowcolor{layerpurple}
+SRSPP & Spare & 4 bits & Spare bits in the SRSPP control byte; set to zero. \\
+\rowcolor{layerpurple}
+SRSPP & Reserved & 1 byte & Reserved for future SRSPP packet flags; set to zero. \\
+\rowcolor{layerpurple}
+SRSPP & Payload bytes & Variable & Bytes from a SpaceComp message. One SpaceComp message may span multiple packets. \\
+\bottomrule
+\end{longtable}
+\endgroup
+
+\Needspace{7\baselineskip}
+\begingroup
+\renewcommand{\arraystretch}{0.95}
+\begin{longtable}{M{0.16\textwidth} M{0.22\textwidth} M{0.16\textwidth} M{0.32\textwidth}}
+\caption{Transfer-frame format used on one space link.}\\
+\toprule
+\textbf{Frame layer} & \textbf{Field} & \textbf{Size} & \textbf{Meaning} \\
+\midrule
+\endhead
+\rowcolor{layeryellow}
+Transfer frame & Frame version & 2 bits & CCSDS transfer-frame version. \\
+\rowcolor{layeryellow}
+Transfer frame & Spacecraft identifier & TC, TM: 10 bits; AOS: 8 bits & Spacecraft named in the frame. \\
+\rowcolor{layeryellow}
+Transfer frame & Virtual channel identifier & TC, AOS: 6 bits; TM: 3 bits & Numbered traffic stream inside the link. \\
+\rowcolor{layeryellow}
+Transfer frame & Frame sequence & TC, TM: 8 bits; AOS: 24 bits & Sequence state for that virtual channel. \\
+\rowcolor{layeryellow}
+Transfer frame & Frame-specific header fields & Variable & TC frame length, TM data-field status, and AOS flags. \\
+\rowcolor{layerred}
+SDLS & Security header & Variable & Security association for frame processing. \\
+\rowcolor{layeryellow}
+Transfer frame & Data field & Variable & Space Packets in the frame. \\
+\rowcolor{layerred}
+SDLS & Security trailer & Variable & Authentication data for the frame. \\
+\rowcolor{layeryellow}
+Transfer frame & Optional trailer & Variable & Frame-type-specific link fields. \\
+\bottomrule
+\end{longtable}
+\endgroup
+
+\subsection{SpaceComp Messages}
+SpaceComp nodes send SpaceComp messages to submit jobs, assign roles, exchange
+role data, mark completion, and return final results. The message type says how
+the payload should be interpreted, and the job identifier ties the message to
+one job.
+
+\subsection{Space Packets}
+\emph{CCSDS (Consultative Committee for Space Data Systems)} publishes
 space communication standards. A \emph{Space Packet} is the packet format
 defined by the CCSDS Space Packet Protocol. It has a six-byte primary header and
-a variable data field. The primary header contains an \emph{Application Process
-Identifier (APID)}, which identifies the receiving application or protocol
-endpoint, and a sequence-control field, which can order or segment related
-packets. The normative packet format is CCSDS 133.0-B-2; LeoDOS uses Space
-Packets as the common packet envelope below SpaceCoMP.
+a variable data field. The primary header contains an \emph{APID (Application
+Process Identifier)}, which identifies the receiving application endpoint, and a
+sequence-control field, which orders and segments related
+packets. The normative packet format is CCSDS 133.0-B-2, \emph{Space Packet
+Protocol}.\footnote{\url{https://ccsds.org/Pubs/133x0b2e2.pdf}} SpaceCoMP uses
+Space Packets as the common packet envelope below SpaceCoMP. The APID is the
+application endpoint used after routing: when a packet reaches its destination
+satellite, the router uses the APID to choose which local app receives the
+packet. The packet length field lets the receiver find packet boundaries inside
+a transfer frame.
 
-\paragraph{+GRID Routing.}
-A \emph{routing address} is either a satellite grid point or a ground station
-identifier. A \emph{next hop} is the router's decision for one packet: deliver
-locally, forward north, south, east, or west over an ISL, send to ground, or
-report that no route is currently available. For satellite destinations, the
-router preserves shortest-hop movement on the torus. When two shortest-hop
-directions are available, the distance-minimizing algorithm uses orbital
-geometry to prefer the physically shorter transmission. For ground
-destinations, routing first resolves the current LOS gateway and then routes
-toward that satellite.
+\subsection{cFE Telecommand Header}
+A cFE (core Flight Executive) telecommand packet adds a two-byte secondary
+header after the Space Packet primary header. The first byte is a function code
+used by the receiving application to dispatch the command. The second byte is
+the cFE command checksum. This header is not a SpaceCoMP field and does not
+provide link security.
 
-\paragraph{Simple Reliable Space Packet Protocol.}
-\emph{Simple Reliable Space Packet Protocol (SRSPP)} is the reliable transport
-used by SpaceCoMP messages. It is connectionless: a sender can transmit to a
-known destination without a handshake. SRSPP segments a message into Space
-Packets, keeps sent packets in a bounded window, and retransmits packets that
-are not acknowledged. The receiver reorders packets, reassembles messages, and
-sends acknowledgments containing both a cumulative sequence number and a
-selective bitmap for out-of-order packets already received. An end-of-stream
-packet marks that a role has finished sending on a stream.
+SpaceCoMP uses this header because packets move between cFE apps as command
+packets on each satellite. This path uses function code zero as its single cFE
+command code; the SpaceComp message type carries the actual SpaceCoMP operation.
+The cFE
+telecommand header placement is shown with the Space Packet secondary-header
+layout in CCSDS
+133.0-B-2.\footnote{\url{https://ccsds.org/Pubs/133x0b2e2.pdf\#page=36.44}}
 
-\paragraph{Space Data Link Security.}
-SDLS inserts a security header after a CCSDS transfer-frame header and, when
-configured, a security trailer before the frame trailer. The security header
-contains the Security Parameter Index, which selects the SA used to process the
-frame. In LeoDOS, an SDLS processor can be composed into a data-link reader or
-writer. The implemented cryptographic backend includes AES-GCM for
-authenticated encryption. A \code{NoSecurity} processor is also available for
-local runs and unprotected configurations.
+\subsection{ISL Routing}
+Each packet contains an ISL routing field: a two-byte target address. Two target
+forms are valid: a satellite grid address and a ground-station ID. Satellites
+derive their grid addresses from their spacecraft IDs. Ground stations are
+addressed by configured ground-station IDs. Each satellite runs a router that
+reads the target address in each incoming packet and forwards that packet to
+the next hop. If the target is a satellite grid address, the next hop is one of
+the four grid directions: north, south, east, west. If the target is a
+ground-station ID, the next hop is chosen toward a satellite that currently has
+line of sight to the target ground station. Routing decisions depend on the
+constellation geometry and ground-station positions, provided by a cFE table.
+A cFE table is a configuration file that is loaded separately from the app
+binary. New cFE tables are uploaded to the satellite using CFDP (CCSDS File
+Delivery Protocol).\footnote{\url{https://ccsds.org/Pubs/727x0b5e1.pdf}}
 
-SDLS Extended Procedures provide messages for key and SA management. LeoDOS has
-data structures for managed keys, master and session key roles, key activation,
-key destruction, and over-the-air rekeying. Those mechanisms describe how a
-protected deployment can move from preloaded keys to operational session keys
-without changing the SpaceCoMP programming interface.
+\subsection{SRSPP (Simple Reliable Space Packet Protocol)}
+SRSPP reliably delivers SpaceComp messages over links where packets may be lost
+and reordered. It splits each SpaceComp message into Space Packets,
+keeps sent packets in a bounded window, and retransmits packets that are not
+acknowledged. The receiver reorders packets, reassembles the original SpaceComp
+message, and sends acknowledgments containing both a cumulative sequence number
+and a selective bitmap for out-of-order packets already received. An
+end-of-stream packet marks the end of a stream. The receiver acknowledges
+end-of-stream like other SRSPP packets. Once the receiver observes
+end-of-stream for a source stream, SpaceCoMP records that stream as complete
+for the job. SRSPP provides reliable delivery only; it adds no security layer,
+negotiates no keys, and performs no connection handshake before sending to a
+known destination.
+
+\subsection{Transfer Frames}
+A transfer frame is a container for one or more Space Packets.
+Transfer frames are transmitted across space links. A space link can have
+multiple virtual channels: numbered traffic streams with separate frame
+sequence state. This lets job traffic and management traffic share the same
+link.
+SpaceCoMP uses CCSDS TC transfer frames\footnote{\url{https://ccsds.org/Pubs/232x0b4e1c1.pdf}}
+for ground-to-satellite job submission, CCSDS TM transfer
+frames\footnote{\url{https://ccsds.org/Pubs/132x0b3.pdf}} for
+satellite-to-ground results, and CCSDS AOS transfer
+frames\footnote{\url{https://ccsds.org/Pubs/732x0b4.pdf}} for
+inter-satellite links. Frames do not need a
+packet-count field: the receiver reads the frame data field from left to right,
+using each Space Packet's length field to find the next packet.
+
+\subsection{Space Data Link Security}
+\emph{SDLS (Space Data Link Security)} protects transfer frames on a link.
+SpaceCoMP links use SDLS authenticated encryption with preconfigured symmetric
+keys. The receiver rejects frames that fail authentication, and the protected
+frame data is encrypted on the link. SDLS inserts a security header after the
+CCSDS transfer-frame header and a security trailer before the frame trailer.
+The security header contains the Security Parameter Index, which selects the
+SA (Security Association) used to process the frame. SpaceCoMP uses AES-GCM for
+SDLS authenticated encryption. SDLS frame processing rules are specified by
+CCSDS 355.0-B-2, \emph{Space Data Link Security
+Protocol}.\footnote{\url{https://ccsds.org/Pubs/355x0b2.pdf}}
+
+\subsection{SDLS Key Management}
+
+SDLS Extended Procedures define how keys change during operation. A key update
+is scoped to the SDLS state for one virtual channel on one space link. For that
+virtual channel, the sender and receiver must end up with matching symmetric
+key material and compatible SA state.
+
+Keys may originate on the ground. CFDP from ground to a reachable satellite is
+one practical delivery path. In this design, CFDP is point-to-point:
+intermediate satellites do not receive the key-management file. SpaceCoMP
+assumes that, after delivery, another satellite app or the SDLS integration
+verifies the file, imports key material, and activates the key and SA state.
+CCSDS 355.1-B-1, \emph{Space Data Link Security Protocol--Extended
+Procedures}, specifies these procedures.\footnote{\url{https://ccsds.org/Pubs/355x1b1.pdf}}
 
 \section{Implementation}
 
-\paragraph{Flight-Software Platform.}
-\emph{Core Flight System (cFS)} is NASA's reusable flight-software framework.
-The \emph{core Flight Executive (cFE)} is the cFS runtime layer that loads
-applications and provides common services. The \emph{Operating System
-Abstraction Layer (OSAL)} abstracts the underlying operating system, and the
-\emph{Platform Support Package (PSP)} abstracts platform-specific startup and
+SpaceCoMP is implemented using \emph{LeoDOS}, a middleware for Rust satellite
+software. LeoDOS provides the space communication protocols and flight-software
+integration used to run SpaceCoMP on satellites and ground systems.
+
+\subsection{Flight-Software Platform}
+\emph{cFS (Core Flight System)} is NASA's reusable flight-software framework.
+\emph{cFE (core Flight Executive)} is the cFS runtime layer that loads
+apps and provides common services. \emph{OSAL (Operating System
+Abstraction Layer)} abstracts the underlying operating system, and
+\emph{PSP (Platform Support Package)} abstracts platform-specific startup and
 board support.
 
-\paragraph{Repository Layout.}
-The SpaceCoMP library is separate from the lower communication protocols. The
-SpaceCoMP crate contains the programming interface, job structure, planner,
-message format, and cFS node runtime. The protocol crate contains Space
-Packets, +GRID routing, gossip, SRSPP, data-link composition, and SDLS. The cFS
-wrapper crate contains Rust interfaces to cFE, OSAL, and PSP services. Flight
-applications live under the applications directory, and ground-side tools live
-under the tools directory.
+cFS structures flight software as apps. Each satellite runs the
+SpaceCoMP app as a cFS app loaded by cFE. Apps in one
+cFS instance share the same process and memory space, but they exchange typed
+Software Bus messages rather than using direct in-process APIs between
+apps. LeoDOS uses cFE Executive Services for startup synchronization,
+app lifecycle, memory pools, and reload operations; Software Bus for
+local message exchange; Event Services for logging; and Table Services where
+apps expose configuration.
 
-\paragraph{Execution Target and Build.}
-The current SpaceCoMP demo target is a local Dockerized cFS environment. Each
-simulated satellite runs cFS applications and uses local \emph{User Datagram
-Protocol (UDP)} sockets to represent ISL and ground links. The UDP sockets are
-a local link substrate, not the SpaceCoMP transport protocol. SRSPP supplies
-reliable message delivery, and the router still uses the same satellite and
-ground addressing model.
+\subsection{SpaceCoMP Flight Apps}
+Each satellite in a SpaceCoMP mission runs these flight apps:
 
-\paragraph{Rust.}
-The LeoDOS flight-software code is written in Rust with cFS bindings. Rust's
-ownership and borrowing rules prevent data races in safe code and make buffer
-ownership explicit. The protocol code uses typed packet views and fixed-size or
-pool-backed buffers where possible, which reduces unchecked pointer arithmetic
-and accidental dynamic allocation. Unsafe code is concentrated in wrappers
-around the C cFS interfaces rather than spread through application logic.
+\begin{enumerate}
+\item \pathcode{apps/router/} -- shared between missions. It routes packets over
+the ISL routing mesh and the ground link.
+\item \pathcode{libs/cf/} -- shared between missions. It is the cFS CF app,
+which implements CFDP file delivery for uploaded files such as cFE table images
+and software-update files.
+\item \pathcode{apps/spacecomp/} -- mission-specific. It contains the SpaceCoMP
+application logic for the mission.
+\end{enumerate}
 
-\paragraph{cFS Execution Model.}
-cFS structures flight software as applications. In the local target, each
-application is loaded as a module by cFE and runs in the same cFS process and
-memory space as the other loaded applications. Applications communicate through
-the Software Bus rather than calling each other directly. LeoDOS uses cFE
-Executive Services for startup synchronization, application lifecycle, memory
-pools, and reload operations; Software Bus for local message exchange; Event
-Services for logging; and Table Services where applications expose
-configuration.
+\subsection{Rust}
+LeoDOS flight software is written in Rust with cFS bindings. Rust is
+safe by default: code must explicitly opt into \code{unsafe} to use operations
+that the compiler cannot fully check. By default, the compiler prevents
+dangling references, use-after-free access, double frees, and data races caused
+by unsynchronized shared mutation. Slice access is bounds-checked, so an index
+error cannot access memory outside the allocation. LeoDOS uses \code{unsafe}
+only where it interacts with cFS C APIs, because cFS is written in C and the
+Rust compiler must assume the C API contracts instead of proving them.\footnote{\url{https://doc.rust-lang.org/std/keyword.unsafe.html}}
 
-\paragraph{Mapping to Code.}
-The following table maps the main concepts in this document to the repository.
+LeoDOS uses async Rust for protocol drivers and application runtimes. In Rust,
+an async function returns a \emph{Future}: a value representing work that makes
+progress when polled by an executor. This lets code wait for packets,
+timers, and local queues without blocking an entire runtime thread. The Rust
+Async Book gives a short introduction to this model.\footnote{\url{https://rust-lang.github.io/async-book/01_getting_started/04_async_await_primer.html}}
 
-\Needspace{18\baselineskip}
+LeoDOS separates the SpaceCoMP programming model, the communication protocols,
+and the cFS bindings into different crates. A \emph{crate} is a Rust
+compilation unit, and crates can depend on each other. Flight apps compose
+these crates into cFS apps. The cFS build uses Cargo to build the Rust app
+libraries and link the produced libraries as cFS apps. The relevant crates are:
+
+\begin{description}
+\item[\pathcode{crates/leodos-spacecomp/}]
+contains the SpaceCoMP programming interface, job structure, plan construction,
+message format, and cFS node runtime.
+\item[\pathcode{crates/leodos-protocols/}]
+contains addressing, ISL routing, Space Packets, SRSPP, gossip, transfer-frame
+composition, and SDLS. This crate contains no unsafe code; the crate root
+forbids unsafe Rust.
+\item[\pathcode{crates/leodos-libcfs/}]
+contains the Rust interface to cFE, OSAL, and PSP. Among these core crates, it
+is the only crate that contains unsafe Rust. It wraps cFE, OSAL, and PSP C APIs
+and converts raw cFS data into typed Rust values.
+\end{description}
+
+\subsection{Rust Libraries}
+LeoDOS keeps the flight-side dependency set small and compatible with bounded
+embedded execution. The main external Rust libraries used by the flight crates are:
+
+\Needspace{8\baselineskip}
 \begingroup
-\footnotesize
-\renewcommand{\arraystretch}{0.78}
-\begin{longtable}{M{0.23\textwidth} M{0.67\textwidth}}
+\renewcommand{\arraystretch}{0.95}
+\begin{longtable}{M{0.24\textwidth} M{0.66\textwidth}}
+\caption{External Rust libraries used by LeoDOS flight crates.}\\
+\toprule
+\textbf{Library} & \textbf{Use in LeoDOS} \\
+\midrule
+\endhead
+\cratelink{heapless}{heapless} & Fixed-capacity vectors, queues, and strings where allocation must be bounded. \\
+\cratelink{zerocopy}{zerocopy} & Typed views over packet, table, telemetry, and command byte layouts without hand-written byte parsing. \\
+\cratelink{futures}{futures}, \cratelink{pin-utils}{pin-utils}, \cratelink{pin-project}{pin-project} & Async traits and pinned futures used by the runtime, router, and protocol drivers without requiring a full operating-system async runtime in cFS. \\
+\cratelink{bon}{bon} & Builder APIs for configuration-heavy protocol and runtime types. \\
+\cratelink{thiserror}{thiserror} & Typed error definitions with readable display text and no ad hoc integer error codes inside Rust. \\
+\cratelink{aes-gcm}{aes-gcm} & AES-GCM authenticated encryption for the SDLS implementation. \\
+\cratelink{crc}{crc} & Frame and command checksums used by protocol code. \\
+\cratelink{libm}{libm} & Floating-point math functions in crates that also need to build without the Rust standard library. \\
+\cratelink{libc}{libc}, \cratelink{bindgen}{bindgen}, \cratelink{cc}{cc} & C ABI types, generated cFS/NOS3/42 bindings, and C build integration at the FFI boundary. \\
+\bottomrule
+\end{longtable}
+\endgroup
+
+Ground tools and local simulations use additional host-side libraries that are
+not part of the flight execution model. \cratelink{tokio}{tokio} provides the
+async runtime for UDP-based ground tools, \cratelink{socket2}{socket2} exposes
+socket options needed by the local network tests, \cratelink{clap}{clap} parses
+command-line arguments, and \cratelink{serde}{serde}/\cratelink{toml}{toml}/\cratelink{serde_json}{serde\_json}
+parse host-side configuration.
+
+\subsection{Mapping to Code}
+The following table maps the main concepts in this document to repository paths.
+
+\Needspace{8\baselineskip}
+\begingroup
+\renewcommand{\arraystretch}{0.9}
+\begin{longtable}{M{0.32\textwidth} M{0.58\textwidth}}
+\caption{Repository locations for the main SpaceCoMP implementation concepts.}\\
 \toprule
 \textbf{Concept} & \textbf{Rust code} \\
 \midrule
 \endhead
 SpaceCoMP crate & \pathcode{crates/leodos-spacecomp/src/lib.rs} \\
-Application interface & \pathcode{crates/leodos-spacecomp/src/node.rs}:\code{SpaceComp} \\
-SpaceCoMP node runtime & \pathcode{crates/leodos-spacecomp/src/node.rs}:\code{SpaceCompNode} \\
-Transmit and receive handles & \pathcode{crates/leodos-spacecomp/src/transport.rs}:\code{Tx}, \code{Rx} \\
-Job request & \pathcode{crates/leodos-spacecomp/src/job.rs}:\code{Job} \\
+App interface & \pathcode{crates/leodos-spacecomp/src/node.rs} \\
+SpaceCoMP node runtime & \pathcode{crates/leodos-spacecomp/src/node.rs} \\
+Transmit and receive channels & \pathcode{crates/leodos-spacecomp/src/transport.rs} \\
+Job & \pathcode{crates/leodos-spacecomp/src/job.rs} \\
+Plan & \pathcode{crates/leodos-spacecomp/src/plan/} \\
 Coordinator and planning & \pathcode{crates/leodos-spacecomp/src/coordinator.rs} \\
-Execution plan & \pathcode{crates/leodos-spacecomp/src/plan/mod.rs}:\code{Plan} \\
-SpaceCoMP message format & \pathcode{crates/leodos-spacecomp/src/packet.rs} \\
-Space Packet Protocol & \pathcode{crates/leodos-protocols/src/datalink/spp/mod.rs} \\
+SpaceComp message format & \pathcode{crates/leodos-spacecomp/src/packet.rs} \\
+Space Packet Protocol & \pathcode{crates/leodos-protocols/src/datalink/spp/} \\
 Satellite and ground addresses & \pathcode{crates/leodos-protocols/src/network/isl/address.rs} \\
-+GRID torus topology & \pathcode{crates/leodos-protocols/src/network/isl/torus.rs} \\
-Routing algorithm & \pathcode{crates/leodos-protocols/src/network/isl/routing/algorithm/distance_minimizing.rs} \\
-Ground gateway table & \pathcode{crates/leodos-protocols/src/network/isl/routing/algorithm/gateway.rs} \\
-Gossip primitive & \pathcode{crates/leodos-protocols/src/network/isl/gossip/mod.rs} \\
-SRSPP transport & \pathcode{crates/leodos-protocols/src/transport/srspp/mod.rs} \\
-SRSPP cFS endpoint & \pathcode{crates/leodos-protocols/src/transport/srspp/api/cfs.rs} \\
-SDLS processor & \pathcode{crates/leodos-protocols/src/datalink/security/mod.rs} \\
-SDLS security associations & \pathcode{crates/leodos-protocols/src/datalink/security/sdls/mod.rs} \\
-SDLS key management & \pathcode{crates/leodos-protocols/src/datalink/security/sdls/key.rs} \\
+ISL torus topology & \pathcode{crates/leodos-protocols/src/network/isl/torus.rs} \\
+Routing algorithm & \pathcode{crates/leodos-protocols/src/network/isl/routing/} \\
+Router cFS app & \pathcode{apps/router/} \\
+WordCount SpaceCoMP app & \pathcode{apps/spacecomp_wordcount/} \\
+Ground WordCount client & \pathcode{tools/leodos-ground/} \\
+SRSPP transport & \pathcode{crates/leodos-protocols/src/transport/srspp/} \\
+SDLS link security & \pathcode{crates/leodos-protocols/src/datalink/security/} \\
 cFS Rust wrapper & \pathcode{crates/leodos-libcfs/src/lib.rs} \\
-cFS async runtime & \pathcode{crates/leodos-libcfs/src/runtime/mod.rs} \\
-Software Bus datalink & \pathcode{crates/leodos-protocols/src/datalink/link/cfs/sb.rs} \\
-cFE application reload & \pathcode{crates/leodos-libcfs/src/cfe/es/app.rs}:\code{AppId::reload} \\
-Router flight app & \pathcode{apps/router/fsw/src/lib.rs} \\
-SpaceCoMP local example & \pathcode{apps/spacecomp_wordcount/fsw/src/lib.rs} \\
-Ground submitter tool & \pathcode{tools/leodos-executor/src/main.rs} \\
 \bottomrule
 \end{longtable}
 \endgroup
+
+\section{Simulation}
+
+SpaceCoMP can be simulated locally with one cFS process per satellite and UDP
+sockets for the links between satellites and ground. All cFS processes run in
+the same Docker container. This setup supports debugging and testing flight
+apps, routing, transport behavior, and end-to-end job execution. The next two
+subsections describe the two pieces: flight-software simulation and data-link
+simulation.
+
+\subsection{Flight Software Simulation}
+\label{sec:flight-software-simulation}
+
+Flight software is simulated by running cFS directly inside a Docker container.
+The container image compiles cFS, builds the Rust apps as cFS apps, and installs
+the generated apps so cFE can load them. For each simulated satellite, the local
+tooling copies the installed cFS files into a separate directory, writes a cFE
+startup file, and starts a cFS process with its own spacecraft ID. cFE then
+reads the startup file and loads the apps listed there.
+
+Startup files list the apps that cFE should load. Configuration is a separate
+step: apps that need configuration load cFE tables after they start. In the
+SpaceCoMP simulation, the router app loads a table with the constellation size
+and ground-station positions before it starts routing packets.
+
+Because the apps are running under cFS, cFE and OSAL services are available in
+the simulation. cFS logs show app startup, C/Rust linking problems, cFS service
+errors, and errors reported by the Rust wrappers around cFS.
+
+Build the container image with:
+
+\begin{lstlisting}[style=textblock]
+make docker-build
+\end{lstlisting}
+
+Run the Rust tests that link against cFE stubs with:
+
+\begin{lstlisting}[style=textblock]
+make cfs-test
+\end{lstlisting}
+
+These tests do not launch a constellation. They test the cFS build, app
+loading, and Rust/cFS wrapper behavior before the local setup adds
+inter-satellite links, routing, and ground submission.
+
+\subsection{Data Link Simulation}
+\label{sec:data-link-simulation}
+
+Inter-satellite links are simulated with \emph{UDP (User Datagram Protocol)}
+sockets on the host. Each router app opens local sockets for its neighbouring
+satellites and for the ground link. Because every satellite is a separate cFS
+process, packets must leave one process and enter another instead of moving
+through shared memory.
+
+UDP replaces only the physical link in the local setup. Packets still pass
+through the ISL router and SRSPP. ISL addresses still identify destinations,
+the router still forwards traffic toward the next hop, and SRSPP still provides
+reliable delivery and stream completion. This keeps link wiring, addressing,
+routing, and transport behavior visible without changing the SpaceCoMP
+application logic.
+
+\subsection{End-to-End Demo}
+
+An example of SpaceCoMP can be viewed in the WordCount demo. WordCount is small
+on purpose: it makes the complete path visible without adding application
+specific complexity. In the demo, \code{leodos-ground} submits a job to one
+satellite, the local constellation routes the job through the simulated links,
+assigned satellites run the Collect, Map, and Reduce methods, and the result
+returns to ground as \code{JobResult} messages.
+
+Run the demo with:
+
+\begin{lstlisting}[style=textblock]
+make spacecomp-wordcount-smoke
+\end{lstlisting}
+
+Running this target builds cFS, installs the generated apps, launches a
+three-by-three constellation of local cFS processes inside the container, and
+writes a startup file for each simulated satellite. Each startup file loads
+the router app and the WordCount SpaceCoMP app. The demo run then starts the
+ground tool in \pathcode{tools/leodos-ground/}, submits a SpaceCoMP job to one
+coordinator, waits for the returned \code{JobResult} messages, and checks that
+decoded word counts were printed.
+
+Read these files in order:
+
+\begin{description}
+\item[\pathcode{Makefile}]
+defines \code{spacecomp-wordcount-smoke}, which builds cFS, installs the apps,
+and runs the demo.
+\item[\pathcode{tools/spacecomp/wordcount_smoke.sh}]
+creates the local three-by-three constellation, writes the per-satellite cFE
+startup file, starts one cFS process per satellite, and invokes the ground
+tool.
+\item[\pathcode{apps/router/fsw/src/lib.rs}]
+sets up the UDP-backed ISL and ground links used by each router app.
+\item[\pathcode{apps/spacecomp_wordcount/fsw/src/lib.rs}]
+contains the WordCount Collect, Map, and Reduce logic used by the demo.
+\item[\pathcode{tools/leodos-ground/src/lib.rs}]
+builds the SpaceCoMP job, sends it through SRSPP, waits for \code{JobResult}
+messages, and decodes the returned counts.
+\end{description}
 
 \end{document}

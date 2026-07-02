@@ -9,11 +9,9 @@ use crate::job::Job;
 use crate::packet::AssignCollectorPayload;
 use crate::packet::AssignMapperPayload;
 use crate::packet::AssignReducerPayload;
-use crate::packet::Channel;
-use crate::packet::OpCode;
 use crate::packet::SpaceCompMessage;
+use crate::packet::SpaceCompMessageType;
 use crate::plan::Plan;
-use crate::plan::ReducerPlacement;
 use crate::transport::LocalMessage;
 use heapless::Vec;
 use leodos_libcfs::cfe::es::pool::MemPool;
@@ -89,9 +87,7 @@ pub async fn run<
     job_id: u16,
     job: Job,
 ) -> Result<(), SpaceCompError> {
-    let plan: Plan<MAX_SATELLITES> = job
-        .plan(shell, ReducerPlacement::CenterOfAoi, local_point)
-        .map_err(SpaceCompError::Plan)?;
+    let plan: Plan<MAX_SATELLITES> = job.plan(shell, local_point).map_err(SpaceCompError::Plan)?;
     log!(
         "SpaceCoMP plan job={} collectors={} mappers={} reducer=({}, {})",
         job_id,
@@ -107,8 +103,7 @@ pub async fn run<
         .build();
     let m = SpaceCompMessage::builder()
         .buffer(buf)
-        .op_code(OpCode::AssignReducer)
-        .channel(Channel::Control)
+        .message_type(SpaceCompMessageType::AssignReducer)
         .job_id(job_id)
         .payload_len(size_of::<AssignReducerPayload>())
         .build()?;
@@ -130,8 +125,7 @@ pub async fn run<
             .build();
         let m = SpaceCompMessage::builder()
             .buffer(buf)
-            .op_code(OpCode::AssignMapper)
-            .channel(Channel::Control)
+            .message_type(SpaceCompMessageType::AssignMapper)
             .job_id(job_id)
             .payload_len(size_of::<AssignMapperPayload>())
             .build()?;
@@ -153,8 +147,7 @@ pub async fn run<
             .build();
         let m = SpaceCompMessage::builder()
             .buffer(buf)
-            .op_code(OpCode::AssignCollector)
-            .channel(Channel::Control)
+            .message_type(SpaceCompMessageType::AssignCollector)
             .job_id(job_id)
             .payload_len(size_of::<AssignCollectorPayload>())
             .build()?;

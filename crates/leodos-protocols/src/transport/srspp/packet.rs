@@ -53,9 +53,10 @@ impl TryFrom<u8> for SrsppType {
 
 /// Wire-format SRSPP header following the ISL routing header.
 ///
-/// Byte layout (3 bytes):
+/// Byte layout (4 bytes):
 ///   - source_address: 2 bytes (RawAddress)
 ///   - version_type:   1 byte  (version[7:6] | type[5:4] | spare[3:0])
+///   - reserved:       1 byte  (set to zero)
 #[repr(C, packed)]
 #[derive(FromBytes, IntoBytes, KnownLayout, Unaligned, Immutable, Copy, Clone, Debug)]
 pub(crate) struct SrsppHeader {
@@ -63,6 +64,8 @@ pub(crate) struct SrsppHeader {
     source_address: RawAddress,
     /// Packed version (2 bits), type (2 bits), spare (4 bits).
     version_type: u8,
+    /// Reserved for future SRSPP packet flags. Set to zero.
+    reserved: u8,
 }
 
 #[rustfmt::skip]
@@ -97,6 +100,8 @@ impl SrsppHeader {
 
     /// Sets the version and packet type fields.
     pub(crate) fn set_srspp_type(&mut self, srspp_type: SrsppType) {
+        self.version_type = 0;
+        self.reserved = 0;
         set_bits_u8(&mut self.version_type, bitmask::VERSION_MASK, SRSPP_VERSION);
         set_bits_u8(&mut self.version_type, bitmask::TYPE_MASK, srspp_type as u8);
     }
@@ -179,7 +184,7 @@ impl SrsppPacket {
 /// | Space Packet Primary Header        | 6 bytes |
 /// | cFE Telecommand Secondary Header   | 2 bytes |
 /// | ISL Routing Header                 | 2 bytes |
-/// | SRSPP Header                       | 3 bytes |
+/// | SRSPP Header                       | 4 bytes |
 /// | Payload                            | N bytes |
 /// +------------------------------------+---------+
 /// ```
@@ -235,7 +240,7 @@ impl SrsppDataPacket {
 /// | Space Packet Primary Header        | 6 bytes |
 /// | cFE Telecommand Secondary Header   | 2 bytes |
 /// | ISL Routing Header                 | 2 bytes |
-/// | SRSPP Header                       | 3 bytes |
+/// | SRSPP Header                       | 4 bytes |
 /// | ACK Payload                        | 4 bytes |
 /// +------------------------------------+---------+
 /// ```
@@ -523,6 +528,28 @@ mod tests {
 
     fn target_address() -> Address {
         Address::satellite(2, 3)
+    }
+
+    #[test]
+    fn test_srspp_header_size_and_reserved_byte() {
+        let mut buffer = [0xffu8; 64];
+        let apid = Apid::new(0x42).unwrap();
+
+        let packet = SrsppDataPacket::builder()
+            .buffer(&mut buffer)
+            .source_address(source_address())
+            .target(target_address())
+            .apid(apid)
+            .function_code(0x10)
+            .sequence_count(SequenceCount::from(7))
+            .sequence_flag(SequenceFlag::Unsegmented)
+            .payload_len(0)
+            .build()
+            .unwrap();
+
+        assert_eq!(core::mem::size_of::<SrsppHeader>(), 4);
+        assert_eq!(SrsppDataPacket::HEADER_SIZE, 14);
+        assert_eq!(packet.srspp_header.reserved, 0);
     }
 
     #[test]

@@ -9,13 +9,13 @@
 
 use bon::bon;
 
-use zerocopy::network_endian::U32;
-use zerocopy::network_endian::U64;
 use zerocopy::FromBytes;
 use zerocopy::Immutable;
 use zerocopy::IntoBytes;
 use zerocopy::KnownLayout;
 use zerocopy::Unaligned;
+use zerocopy::network_endian::U32;
+use zerocopy::network_endian::U64;
 
 use leodos_protocols::network::isl::geo::GeoAoi;
 use leodos_protocols::network::isl::geo::LatLon;
@@ -44,11 +44,35 @@ impl TryFrom<u8> for AssignmentSolver {
     }
 }
 
+/// Strategy for placing the reducer satellite in a SpaceCoMP job.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub enum ReducerPlacement {
+    /// Place the reducer near the center of the area of interest.
+    #[default]
+    CenterOfAoi = 0,
+    /// Place the reducer at the line-of-sight gateway node.
+    LineOfSight = 1,
+}
+
+impl TryFrom<u8> for ReducerPlacement {
+    type Error = ();
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::CenterOfAoi),
+            1 => Ok(Self::LineOfSight),
+            _ => Err(()),
+        }
+    }
+}
+
 /// A complete SpaceCoMP job request (Section II-A of the paper).
 ///
 /// 41-byte zero-copy wire format, network-endian. Floats are stored
 /// as `U32` via `to_bits`/`from_bits`. The `flags` byte packs
-/// `ascending_only` (bit 0) and [`AssignmentSolver`] (bits 1-2).
+/// `ascending_only` (bit 0), [`AssignmentSolver`] (bits 1-2), and
+/// [`ReducerPlacement`] (bits 3-4).
 ///
 /// ```text
 /// Offset  Field                      Type   Bytes
@@ -82,6 +106,7 @@ pub struct Job {
 mod bitmask {
     pub const ASCENDING_ONLY_MASK: u8 = 0b_0000_0001;
     pub const SOLVER_MASK: u8 =         0b_0000_0110;
+    pub const REDUCER_MASK: u8 =        0b_0001_1000;
 }
 
 #[bon]
@@ -97,6 +122,7 @@ impl Job {
         #[builder(default = 5.0)] reduce_reduction_factor: f32,
         #[builder(default = false)] ascending_only: bool,
         #[builder(default)] solver: AssignmentSolver,
+        #[builder(default)] reducer_placement: ReducerPlacement,
     ) -> Self {
         let mut flags = 0u8;
         set_bits_u8(
@@ -105,6 +131,7 @@ impl Job {
             ascending_only as u8,
         );
         set_bits_u8(&mut flags, bitmask::SOLVER_MASK, solver as u8);
+        set_bits_u8(&mut flags, bitmask::REDUCER_MASK, reducer_placement as u8);
         Self {
             upper_left_lat: U32::new(geo_aoi.upper_left.lat_deg.to_bits()),
             upper_left_lon: U32::new(geo_aoi.upper_left.lon_deg.to_bits()),
@@ -167,5 +194,51 @@ impl Job {
     pub fn solver(&self) -> AssignmentSolver {
         let bits = get_bits_u8(self.flags, bitmask::SOLVER_MASK);
         AssignmentSolver::try_from(bits).unwrap_or_default()
+    }
+
+    /// Returns the reducer placement policy.
+    pub fn reducer_placement(&self) -> ReducerPlacement {
+        let bits = get_bits_u8(self.flags, bitmask::REDUCER_MASK);
+        ReducerPlacement::try_from(bits).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn job_defaults_preserve_current_planning_choices() {
+        let job = Job::builder()
+            .geo_aoi(GeoAoi::new(
+                LatLon::new(10.0, -5.0),
+                LatLon::new(-10.0, 5.0),
+            ))
+            .data_volume_bytes(1_000_000)
+            .build();
+
+        assert!(!job.ascending_only());
+        assert!(matches!(job.solver(), AssignmentSolver::Hungarian));
+        assert!(matches!(
+            job.reducer_placement(),
+            ReducerPlacement::CenterOfAoi
+        ));
+    }
+
+    #[test]
+    fn job_flags_store_reducer_placement() {
+        let job = Job::builder()
+            .geo_aoi(GeoAoi::new(
+                LatLon::new(10.0, -5.0),
+                LatLon::new(-10.0, 5.0),
+            ))
+            .data_volume_bytes(1_000_000)
+            .reducer_placement(ReducerPlacement::LineOfSight)
+            .build();
+
+        assert!(matches!(
+            job.reducer_placement(),
+            ReducerPlacement::LineOfSight
+        ));
     }
 }

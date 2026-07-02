@@ -128,7 +128,7 @@
           columns: (1.1fr, 0.5fr, 1.6fr),
           stroke: none,
           inset: 3pt,
-          fill: (_, y) => if y == 0 { luma(200) } else if y == 1 or y == 2 or y == 5 { luma(220) } else {
+          fill: (_, y) => if y == 0 { luma(200) } else if y == 1 or y == 2 or y == 6 { luma(220) } else {
             if calc.rem(y, 2) == 1 { luma(240) } else { white }
           },
           table.header(
@@ -610,9 +610,10 @@
             text(weight: "bold")[Purpose],
           ),
           text(weight: "bold")[SPP Header], [6 B], [Primary header],
-          text(weight: "bold")[SRSPP Header], [3 B], [],
+          text(weight: "bold")[SRSPP Header], [4 B], [],
           [#h(6pt) Source Addr], [2 B], [ISL address of sender],
-          [#h(6pt) Type], [1 B], [0x00 = DATA],
+          [#h(6pt) Control], [1 B], [0x00 = DATA],
+          [#h(6pt) Reserved], [1 B], [Must be zero],
           text(weight: "bold")[Payload], [≤64 KB], [Application data],
         )
       ],
@@ -621,7 +622,7 @@
           columns: (1.1fr, 0.5fr, 1.6fr),
           stroke: none,
           inset: 3pt,
-          fill: (_, y) => if y == 0 { luma(200) } else if y == 1 or y == 2 or y == 5 or y == 6 { luma(220) } else {
+          fill: (_, y) => if y == 0 { luma(200) } else if y == 1 or y == 2 or y == 6 or y == 7 { luma(220) } else {
             if calc.rem(y, 2) == 1 { luma(240) } else { white }
           },
           table.header(
@@ -630,9 +631,10 @@
             text(weight: "bold")[Purpose],
           ),
           text(weight: "bold")[SPP Header], [6 B], [Primary header],
-          text(weight: "bold")[SRSPP Header], [3 B], [],
+          text(weight: "bold")[SRSPP Header], [4 B], [],
           [#h(6pt) Source Addr], [2 B], [ISL address of sender],
-          [#h(6pt) Type], [1 B], [0x01 = ACK],
+          [#h(6pt) Control], [1 B], [0x01 = ACK],
+          [#h(6pt) Reserved], [1 B], [Must be zero],
           text(weight: "bold")[Cumul. ACK], [2 B], [Highest in-order seq],
           text(weight: "bold")[Select. Bitmap], [2 B], [Out-of-order bitmap],
         )

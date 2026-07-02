@@ -45,7 +45,7 @@ case.
 
 == SRSPP Header
 
-All SRSPP packets begin with a 3-byte header following the SPP
+All SRSPP packets begin with a 4-byte header following the SPP
 primary header:
 
 #table(
@@ -62,6 +62,7 @@ primary header:
   [Type], [2 bits], [Packet type: 0=DATA, 1=ACK, 2=EOS, 3=Reserved],
   [Version], [2 bits], [Protocol version (current: 0)],
   [Spare], [4 bits], [Reserved for future use, must be 0],
+  [Reserved], [1 byte], [Reserved for future packet flags, must be 0],
 )
 
 The source address identifies the sending spacecraft. Combined with
@@ -86,9 +87,10 @@ SRSPP defines three packet types.
 |   - Sequence Count: Reliability seq number   |
 |   - Sequence Flags: Segmentation info        |
 +------------------------------------+---------+
-| SRSPP Header                       | 3 bytes |
+| SRSPP Header                       | 4 bytes |
 |   - Source Address (2 bytes)                 |
 |   - Type/Version/Spare (1 byte)              |
+|   - Reserved (1 byte)                        |
 +------------------------------------+---------+
 | Payload                            | N bytes |
 +------------------------------------+---------+
@@ -100,9 +102,10 @@ SRSPP defines three packet types.
 +------------------------------------+---------+
 | Space Packet Primary Header        | 6 bytes |
 +------------------------------------+---------+
-| SRSPP Header                       | 3 bytes |
+| SRSPP Header                       | 4 bytes |
 |   - Source Address (2 bytes)                 |
 |   - Type/Version/Spare (1 byte)              |
+|   - Reserved (1 byte)                        |
 +------------------------------------+---------+
 | ACK Payload                        | 4 bytes |
 |   - Cumulative ACK (u16)                     |
@@ -116,9 +119,10 @@ SRSPP defines three packet types.
 +------------------------------------+---------+
 | Space Packet Primary Header        | 6 bytes |
 +------------------------------------+---------+
-| SRSPP Header                       | 3 bytes |
+| SRSPP Header                       | 4 bytes |
 |   - Source Address (2 bytes)                 |
 |   - Type/Version/Spare (1 byte)              |
+|   - Reserved (1 byte)                        |
 +------------------------------------+---------+
 ```
 

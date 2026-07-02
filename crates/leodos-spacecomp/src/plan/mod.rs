@@ -11,30 +11,21 @@ pub mod cost;
 /// Point-to-point distance/cost models for the assignment solver.
 pub mod distance;
 
-pub use leodos_protocols::network::isl::aoi::Aoi;
 pub use assignment::hungarian::Hungarian;
 pub use assignment::lapjv::JonkerVolgenant;
 pub use assignment::{Bounded, Solver};
 pub use cost::hop_distance;
+pub use distance::CostModel;
 pub use distance::manhattan::ManhattanCost;
 pub use distance::spacecomp::SpaceCompCost;
-pub use distance::CostModel;
+pub use leodos_protocols::network::isl::aoi::Aoi;
 
 use heapless::Vec;
 
-use crate::job::{AssignmentSolver, Job};
+use crate::job::{AssignmentSolver, Job, ReducerPlacement};
 use leodos_protocols::network::isl::projection::Projection;
 use leodos_protocols::network::isl::shell::Shell;
 use leodos_protocols::network::isl::torus::Point;
-
-/// Strategy for placing the reducer satellite in a MapReduce job.
-#[derive(Debug, Clone, Copy)]
-pub enum ReducerPlacement {
-    /// Place the reducer at the line-of-sight (ground station) node.
-    LineOfSight,
-    /// Place the reducer at the center of the area of interest.
-    CenterOfAoi,
-}
 
 /// The result of planning a SpaceCoMP job.
 #[derive(Debug, Clone)]
@@ -60,7 +51,6 @@ impl Job {
     pub fn plan<const N: usize>(
         &self,
         shell: Shell,
-        reducer_placement: ReducerPlacement,
         los_node: Point,
     ) -> Result<Plan<N>, &'static str> {
         let projection = Projection::new(shell);
@@ -90,7 +80,7 @@ impl Job {
 
         let assignment = solve_assignment::<N>(shell, &collectors, &mappers, self)?;
 
-        let reducer = match reducer_placement {
+        let reducer = match self.reducer_placement() {
             ReducerPlacement::LineOfSight => los_node,
             ReducerPlacement::CenterOfAoi => grid_aoi.center(&shell.torus),
         };
@@ -277,7 +267,7 @@ mod tests {
             .data_volume_bytes(1_000_000)
             .build();
 
-        let result = job.plan::<64>(shell, ReducerPlacement::CenterOfAoi, Point::new(0, 0));
+        let result = job.plan::<64>(shell, Point::new(0, 0));
         assert!(result.is_ok(), "plan failed: {:?}", result.err());
 
         let p = result.unwrap();
@@ -296,16 +286,21 @@ mod tests {
                 LatLon::new(-10.0, 5.0),
             ))
             .data_volume_bytes(1_000_000)
+            .reducer_placement(ReducerPlacement::CenterOfAoi)
             .build();
 
         let los = Point::new(0, 36);
 
-        let center_plan = job
-            .plan::<64>(shell, ReducerPlacement::CenterOfAoi, los)
-            .unwrap();
-        let los_plan = job
-            .plan::<64>(shell, ReducerPlacement::LineOfSight, los)
-            .unwrap();
+        let center_plan = job.plan::<64>(shell, los).unwrap();
+        let los_job = Job::builder()
+            .geo_aoi(GeoAoi::new(
+                LatLon::new(10.0, -5.0),
+                LatLon::new(-10.0, 5.0),
+            ))
+            .data_volume_bytes(1_000_000)
+            .reducer_placement(ReducerPlacement::LineOfSight)
+            .build();
+        let los_plan = los_job.plan::<64>(shell, los).unwrap();
 
         assert!(
             center_plan.estimated_cost <= los_plan.estimated_cost,
