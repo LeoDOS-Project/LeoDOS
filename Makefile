@@ -247,7 +247,7 @@ spacecomp-coverage:
 		 CFE_DIR=/cFS/cfe OSAL_DIR=/cFS/osal PSP_DIR=/cFS/psp BUILD_DIR=/cFS/build \
 		 cargo +nightly llvm-cov --workspace \
 		   $$(python3 tools/spacecomp/coverage_scope.py cargo-args) \
-		   --features leodos-spacecomp/cfs \
+		   --features leodos-spacecomp/cfs,leodos-protocols/cfs-stubs \
 		   --json --summary-only --branch \
 		   --output-path /cFS/tmp/coverage/spacecomp-coverage.json \
 		   -- --test-threads=1"

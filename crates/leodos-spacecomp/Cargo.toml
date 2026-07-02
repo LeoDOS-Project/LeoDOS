@@ -15,3 +15,6 @@ heapless = "0.9"
 thiserror = { version = "2", default-features = false }
 zerocopy = { version = "0.8", features = ["derive"] }
 libm = "0.2"
+
+[dev-dependencies]
+futures = { version = "0.3", features = ["executor"] }

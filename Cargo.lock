@@ -1415,6 +1415,7 @@ name = "leodos-spacecomp"
 version = "0.1.0"
 dependencies = [
  "bon",
+ "futures",
  "heapless",
  "leodos-libcfs",
  "leodos-protocols",

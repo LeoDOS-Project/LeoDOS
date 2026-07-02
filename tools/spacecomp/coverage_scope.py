@@ -7,7 +7,7 @@ import sys
 from collections import defaultdict
 
 
-TEST_PACKAGES = {"leodos-spacecomp"}
+TEST_PACKAGES = {"leodos-spacecomp", "leodos-protocols"}
 REPORT_PACKAGES = {"leodos-spacecomp", "leodos-protocols", "leodos-libcfs"}
 
 SPACE_COMP_PREFIX = "crates/leodos-spacecomp/src/"
