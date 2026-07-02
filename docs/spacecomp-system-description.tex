@@ -1007,8 +1007,8 @@ messages, and decodes the returned counts.
 \section{Testing}
 
 SpaceCoMP is tested through Rust unit and integration tests, Rust tests linked
-against cFS stubs, an end-to-end WordCount test, and coverage for the
-SpaceCoMP crate.
+against cFS stubs, an end-to-end WordCount test, and coverage for SpaceCoMP
+code and the LeoDOS protocol/cFS code it uses.
 
 \subsection{Rust Unit and Integration Tests}
 
@@ -1057,23 +1057,44 @@ ground tool prints a word-count result.
 
 \subsection{Coverage}
 
-Coverage for SpaceCoMP is generated with:
+Coverage for SpaceCoMP code and the LeoDOS protocol/cFS code it uses is
+generated with:
 
 \begin{lstlisting}[style=textblock]
 make spacecomp-coverage
 \end{lstlisting}
 
-This command runs \code{cargo llvm-cov} for \code{crates/leodos-spacecomp/}
-with the cFS feature enabled. The report is limited to the source files in that
-crate. Protocol code and cFS wrapper code are tested separately and are not
-included in these percentages.
+This target runs the \code{leodos-spacecomp} tests and writes a JSON coverage
+report for \code{leodos-spacecomp}, \code{leodos-protocols}, and
+\code{leodos-libcfs}. The script
+\pathcode{tools/spacecomp/coverage_scope.py} filters the JSON to the files
+counted here: all source files in \code{crates/leodos-spacecomp/} plus the
+protocol and cFS wrapper files used by the SpaceCoMP runtime. Unrelated LeoDOS
+protocol implementations are left out.
 
 Line coverage is the percentage of source lines executed at least once.
 Function coverage is the percentage of functions called at least once. Branch
 coverage is the percentage of conditional branches taken.
 
-For commit \code{97ab15c}, the report with branch coverage enabled gives
-52.40\% line coverage, 54.76\% function coverage, and 71.67\% branch coverage.
+The latest report gives:
+
+\Needspace{8\baselineskip}
+\begingroup
+\renewcommand{\arraystretch}{0.95}
+\begin{longtable}{M{0.38\textwidth} M{0.16\textwidth} M{0.18\textwidth} M{0.16\textwidth}}
+\caption{Coverage for SpaceCoMP code and selected LeoDOS protocol/cFS code.}\\
+\toprule
+\textbf{Files counted} & \textbf{Line} & \textbf{Function} & \textbf{Branch} \\
+\midrule
+\endhead
+\code{leodos-spacecomp} & 52.40\% & 54.76\% & 71.67\% \\
+Selected \code{leodos-protocols} files & 5.47\% & 6.48\% & 32.86\% \\
+Selected \code{leodos-libcfs} files & 0.00\% & 0.00\% & 0.00\% \\
+Total & 19.75\% & 18.35\% & 42.31\% \\
+\bottomrule
+\end{longtable}
+\endgroup
+
 These numbers do not include the end-to-end WordCount test.
 
 \end{document}

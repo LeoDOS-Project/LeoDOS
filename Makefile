@@ -240,11 +240,18 @@ cfs-coverage:
 		   --features=cfs-stubs $(COV_MODE) -- --test-threads=1"
 
 spacecomp-coverage:
+	mkdir -p tmp/coverage
 	docker compose run --rm cfs-build bash -lc \
 		"rustup toolchain install nightly --profile minimal >/dev/null && \
+		 rustup component add llvm-tools-preview --toolchain nightly >/dev/null && \
 		 CFE_DIR=/cFS/cfe OSAL_DIR=/cFS/osal PSP_DIR=/cFS/psp BUILD_DIR=/cFS/build \
-		 cargo +nightly llvm-cov -p leodos-spacecomp \
-		   --features=cfs --summary-only --branch -- --test-threads=1"
+		 cargo +nightly llvm-cov --workspace \
+		   $$(python3 tools/spacecomp/coverage_scope.py cargo-args) \
+		   --features leodos-spacecomp/cfs \
+		   --json --summary-only --branch \
+		   --output-path /cFS/tmp/coverage/spacecomp-coverage.json \
+		   -- --test-threads=1"
+	python3 tools/spacecomp/coverage_scope.py summary tmp/coverage/spacecomp-coverage.json
 
 check:
 	cd crates/leodos-analysis && cargo check --tests
