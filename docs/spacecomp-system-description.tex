@@ -180,7 +180,7 @@ describes the protocols used to carry jobs through the constellation: plan
 construction, lifecycle, messages, packets, frames, routing, reliable delivery,
 and link protection. Section 7 describes the LeoDOS implementation and the
 relevant repository paths. Section 8 describes local simulation for debugging
-and testing.
+and testing. Section 9 describes the tests and coverage reports.
 
 \section{Programming Model}
 
@@ -948,16 +948,6 @@ Build the container image with:
 make docker-build
 \end{lstlisting}
 
-Run the Rust tests that link against cFE stubs with:
-
-\begin{lstlisting}[style=textblock]
-make cfs-test
-\end{lstlisting}
-
-These tests do not launch a constellation. They test the cFS build, app
-loading, and Rust/cFS wrapper behavior before the local setup adds
-inter-satellite links, routing, and ground submission.
-
 \subsection{Data Link Simulation}
 \label{sec:data-link-simulation}
 
@@ -976,12 +966,11 @@ application logic.
 
 \subsection{End-to-End Demo}
 
-An example of SpaceCoMP can be viewed in the WordCount demo. WordCount is small
-on purpose: it makes the complete path visible without adding application
-specific complexity. In the demo, \code{leodos-ground} submits a job to one
-satellite, the local constellation routes the job through the simulated links,
-assigned satellites run the Collect, Map, and Reduce methods, and the result
-returns to ground as \code{JobResult} messages.
+An example of SpaceCoMP can be viewed in the WordCount demo. In the demo,
+\code{leodos-ground} submits a job to one satellite, the local constellation
+routes the job through the simulated links, assigned satellites run the Collect,
+Map, and Reduce methods, and the result returns to ground as \code{JobResult}
+messages.
 
 Run the demo with:
 
@@ -989,13 +978,13 @@ Run the demo with:
 make spacecomp-wordcount-smoke
 \end{lstlisting}
 
-Running this target builds cFS, installs the generated apps, launches a
-three-by-three constellation of local cFS processes inside the container, and
-writes a startup file for each simulated satellite. Each startup file loads
-the router app and the WordCount SpaceCoMP app. The demo run then starts the
-ground tool in \pathcode{tools/leodos-ground/}, submits a SpaceCoMP job to one
-coordinator, waits for the returned \code{JobResult} messages, and checks that
-decoded word counts were printed.
+Running this target builds cFS, installs the generated apps, launches a 3x3
+constellation of local cFS processes inside the container, and writes a startup
+file for each simulated satellite. Each startup file loads the router app and
+the WordCount SpaceCoMP app. The demo run then starts the ground tool in
+\pathcode{tools/leodos-ground/}, submits a SpaceCoMP job to one coordinator,
+waits for the returned \code{JobResult} messages, and checks that the ground
+tool prints a word-count result.
 
 Read these files in order:
 
@@ -1004,9 +993,8 @@ Read these files in order:
 defines \code{spacecomp-wordcount-smoke}, which builds cFS, installs the apps,
 and runs the demo.
 \item[\pathcode{tools/spacecomp/wordcount_smoke.sh}]
-creates the local three-by-three constellation, writes the per-satellite cFE
-startup file, starts one cFS process per satellite, and invokes the ground
-tool.
+creates the local 3x3 constellation, writes the per-satellite cFE startup file,
+starts one cFS process per satellite, and invokes the ground tool.
 \item[\pathcode{apps/router/fsw/src/lib.rs}]
 sets up the UDP-backed ISL and ground links used by each router app.
 \item[\pathcode{apps/spacecomp_wordcount/fsw/src/lib.rs}]
@@ -1015,5 +1003,77 @@ contains the WordCount Collect, Map, and Reduce logic used by the demo.
 builds the SpaceCoMP job, sends it through SRSPP, waits for \code{JobResult}
 messages, and decodes the returned counts.
 \end{description}
+
+\section{Testing}
+
+SpaceCoMP is tested through Rust unit and integration tests, Rust tests linked
+against cFS stubs, an end-to-end WordCount test, and coverage reports for the
+tests that use cFS stubs.
+
+\subsection{Rust Unit and Integration Tests}
+
+Rust unit and integration tests run with:
+
+\begin{lstlisting}[style=textblock]
+cargo test
+\end{lstlisting}
+
+Most Rust tests are written next to the functions they check. They can be found
+by searching for functions annotated with \code{\#[test]} or
+\code{\#[tokio::test]}. Tests in \pathcode{crates/leodos-spacecomp/} cover
+serialization and deserialization for SpaceCoMP jobs and messages. They also
+cover the planning code that selects roles and assigns collectors to mappers.
+Tests in \pathcode{crates/leodos-protocols/} cover Space Packets, transfer
+frames, SDLS frame protection, ISL routing, and SRSPP delivery.
+
+\subsection{Rust Tests Linked Against cFS Stubs}
+
+Rust tests linked against cFS stubs run with:
+
+\begin{lstlisting}[style=textblock]
+make cfs-test
+\end{lstlisting}
+
+These tests run inside Docker. They link against stubs of the cFE, OSAL, and
+PSP libraries from the cFS build. These stubs provide the same function names
+as the real libraries, but replace the real implementation with test code. This
+lets the Rust tests call cFS C APIs without starting a full cFS process. The
+tests for the cFS bindings are in \pathcode{crates/leodos-libcfs/tests/}.
+Protocol tests that use cFS are in \pathcode{crates/leodos-protocols/tests/}.
+
+\subsection{End-to-End WordCount Test}
+
+The end-to-end WordCount test runs with:
+
+\begin{lstlisting}[style=textblock]
+make spacecomp-wordcount-smoke
+\end{lstlisting}
+
+The test script is \pathcode{tools/spacecomp/wordcount_smoke.sh}. It builds and
+installs cFS, starts a 3x3 simulated constellation, loads the router and
+WordCount SpaceCoMP app on each simulated satellite, submits a job with
+\code{leodos-ground}, waits for \code{JobResult} messages, and checks that the
+ground tool prints a word-count result.
+
+\subsection{Coverage}
+
+Coverage for Rust tests linked against cFS stubs is generated with:
+
+\begin{lstlisting}[style=textblock]
+make cfs-coverage
+\end{lstlisting}
+
+This command runs \code{cargo llvm-cov} for \code{leodos-libcfs} and
+\code{leodos-protocols}. By default, the report gives line and function
+coverage. When branch coverage is enabled, the report also gives branch
+coverage. Line coverage is the percentage of source lines executed at least
+once. Function coverage is the percentage of functions called at least once.
+Branch coverage is the percentage of conditional branches taken.
+
+For commit \code{a7a2d11}, the report with branch coverage enabled gives
+56.61\% line coverage, 51.84\% function coverage, and 57.58\% branch coverage
+for \code{leodos-libcfs} and \code{leodos-protocols}. These numbers cover the
+Rust tests linked against cFS stubs and do not include the end-to-end WordCount
+test.
 
 \end{document}
