@@ -39,7 +39,7 @@ pub const fn set_bits_u8(bitmap: &mut u8, mask: u8, value: u8) {
 
 /// Returns the minimum number of bytes required to represent the given u64 value.
 pub fn min_len(v: u64) -> usize {
-    for len in 1..=8 {
+    for len in 1..8 {
         if v < (1u64 << (len * 8)) {
             return len;
         }

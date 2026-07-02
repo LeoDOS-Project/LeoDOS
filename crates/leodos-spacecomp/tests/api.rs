@@ -242,6 +242,23 @@ fn local_message_rejects_oversized_payload() {
 }
 
 #[test]
+fn simple_spacecomp_errors_have_stable_messages() {
+    assert_eq!(
+        SpaceCompError::Plan("bad plan").to_string(),
+        "plan: bad plan"
+    );
+    assert_eq!(
+        SpaceCompError::BufferTooSmall.to_string(),
+        "buffer too small"
+    );
+    assert_eq!(SpaceCompError::QueueFull.to_string(), "queue full");
+    assert_eq!(SpaceCompError::Init.to_string(), "init failed");
+
+    let err: SpaceCompError = core::fmt::Error.into();
+    assert!(matches!(err, SpaceCompError::Init));
+}
+
+#[test]
 fn queue_rx_delivers_chunks_and_reports_small_buffers() {
     let mut chunks: FixedVec<QueuedChunk<8>, 3> = FixedVec::new();
     assert!(chunks.push(QueuedChunk::new(b"ab").unwrap()).is_ok());
