@@ -258,6 +258,29 @@ pub trait Rx {
 }
 \end{lstlisting}
 
+\subsection{Error Handling}
+
+SpaceCoMP uses Rust's \code{Result} type for errors that can occur during normal
+operation. Role methods return \code{Result<(), SpaceCompError>}, and the
+transmit and receive channel methods use the same pattern. A receive channel
+uses \code{None} for normal end-of-input; an actual receive error is
+\code{Some(Err(...))}.
+
+\code{SpaceCompError} is the common error type at this interface. It covers cFS
+calls, SpaceComp message parsing and construction, transport, planning, bounded
+queues that are full, and buffers that are too small. Most SpaceCoMP code
+propagates these errors with Rust's \code{?} operator, which stops the current
+operation and returns the error to its caller.
+
+If application code returns an error from Collect, Map, or Reduce, SpaceCoMP
+logs the error and keeps the node running. The failed role call does not send
+the normal completion signal. The dispatcher treats malformed incoming messages
+as job errors rather than node failures: unreadable headers are ignored;
+invalid job or assignment payloads, missing job state, and full fixed-size job
+tables are logged and skipped. Startup and transport setup errors are different
+because they prevent the node from dispatching work; those errors are logged
+when the node exits.
+
 \subsection{Node Runtime}
 
 A SpaceCoMP node is the runtime instance on one satellite. The node is
