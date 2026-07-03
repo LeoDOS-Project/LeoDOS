@@ -265,10 +265,11 @@ code can fail during Collect, Map, or Reduce, and the runtime can fail while
 communicating, decoding messages, constructing a plan, or handling capacity
 limits.
 
-Failures in a Collector, Mapper, or Reducer are job failures, not satellite
-failures. SpaceCoMP records the job as failed and reports that failure to the
-ground-side submitter. Partial output from the failed Collector, Mapper, or
-Reducer must not be used to produce a successful final result. Ground must
+If a Collector, Mapper, or Reducer cannot complete its work, SpaceCoMP marks
+that job as failed, keeps the satellite available for other jobs, and reports
+the failure to the ground-side submitter. Partial output from the failed
+Collector, Mapper, or Reducer must not be used to produce a successful final
+result. Ground must
 receive either the result of a complete job or a failure report, not a
 successful result from incomplete Collector, Mapper, or Reducer output. Errors
 that prevent startup or
