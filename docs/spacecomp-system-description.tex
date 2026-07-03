@@ -265,12 +265,15 @@ code can fail during Collect, Map, or Reduce, and the runtime can fail while
 communicating, decoding messages, constructing a plan, or handling capacity
 limits.
 
-When a role fails, SpaceCoMP logs the error and keeps the node running. The
-failed role is not marked complete, so downstream phases do not treat partial
-output as a finished stream. Malformed or inconsistent messages affect the job
-they belong to instead of taking down the node. Errors that prevent startup or
-communication setup are fatal for that node instance and are logged when it
-exits.
+Failures in a Collector, Mapper, or Reducer are job failures, not satellite
+failures. SpaceCoMP records the job as failed and reports that failure to the
+ground-side submitter. Partial output from the failed Collector, Mapper, or
+Reducer must not be used to produce a successful final result. Ground must
+receive either the result of a complete job or a failure report, not a
+successful result from incomplete Collector, Mapper, or Reducer output. Errors
+that prevent startup or
+communication setup are different: they stop that SpaceCoMP instance and are
+logged when it exits.
 
 \subsection{Node Runtime}
 
