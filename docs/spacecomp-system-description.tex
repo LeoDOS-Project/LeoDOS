@@ -854,19 +854,19 @@ compilation unit, and crates can depend on each other. Flight apps compose
 these crates into cFS apps. The cFS build uses Cargo to build the Rust app
 libraries and link the produced libraries as cFS apps. The relevant crates are:
 
-\begin{description}
-\item[\pathcode{crates/leodos-spacecomp/}]
-contains the SpaceCoMP programming interface, job structure, plan construction,
-message format, and cFS node runtime.
-\item[\pathcode{crates/leodos-protocols/}]
-contains addressing, ISL routing, Space Packets, SRSPP, gossip, transfer-frame
-composition, and SDLS. This crate contains no unsafe code; the crate root
-forbids unsafe Rust.
-\item[\pathcode{crates/leodos-libcfs/}]
-contains the Rust interface to cFE, OSAL, and PSP. Among these core crates, it
-is the only crate that contains unsafe Rust. It wraps cFE, OSAL, and PSP C APIs
-and converts raw cFS data into typed Rust values.
-\end{description}
+\begin{enumerate}
+\renewcommand{\labelenumi}{\arabic{enumi})}
+\item \pathcode{crates/leodos-spacecomp/} -- contains the SpaceCoMP programming
+interface, job structure, plan construction, message format, and cFS node
+runtime.
+\item \pathcode{crates/leodos-protocols/} -- contains addressing, ISL routing,
+Space Packets, SRSPP, gossip, transfer-frame composition, and SDLS. This crate
+contains no unsafe code. The crate root forbids unsafe Rust.
+\item \pathcode{crates/leodos-libcfs/} -- contains the Rust interface to cFE,
+OSAL, and PSP. Among these core crates, it is the only crate that contains
+unsafe Rust. It wraps cFE, OSAL, and PSP C APIs and converts raw cFS data into
+typed Rust values.
+\end{enumerate}
 
 \subsection{Rust Libraries}
 LeoDOS keeps the flight-side dependency set small and compatible with bounded
@@ -1009,21 +1009,21 @@ tool prints a word-count result.
 
 Read these files in order:
 
-\begin{description}
-\item[\pathcode{Makefile}]
-defines \code{spacecomp-wordcount-smoke}, which builds cFS, installs the apps,
-and runs the demo.
-\item[\pathcode{tools/spacecomp/wordcount_smoke.sh}]
-creates the local 3x3 constellation, writes the per-satellite cFE startup file,
-starts one cFS process per satellite, and invokes the ground tool.
-\item[\pathcode{apps/router/fsw/src/lib.rs}]
-sets up the UDP-backed ISL and ground links used by each router app.
-\item[\pathcode{apps/spacecomp_wordcount/fsw/src/lib.rs}]
-contains the WordCount Collect, Map, and Reduce logic used by the demo.
-\item[\pathcode{tools/leodos-ground/src/lib.rs}]
-builds the SpaceCoMP job, sends it through SRSPP, waits for \code{JobResult}
-messages, and decodes the returned counts.
-\end{description}
+\begin{enumerate}
+\renewcommand{\labelenumi}{\arabic{enumi})}
+\item \pathcode{Makefile} -- defines \code{spacecomp-wordcount-smoke}, which
+builds cFS, installs the apps, and runs the demo.
+\item \pathcode{tools/spacecomp/wordcount_smoke.sh} -- creates the local 3x3
+constellation, writes the per-satellite cFE startup file, starts one cFS
+process per satellite, and invokes the ground tool.
+\item \pathcode{apps/router/fsw/src/lib.rs} -- sets up the UDP-backed ISL and
+ground links used by each router app.
+\item \pathcode{apps/spacecomp_wordcount/fsw/src/lib.rs} -- contains the
+WordCount Collect, Map, and Reduce logic used by the demo.
+\item \pathcode{tools/leodos-ground/src/lib.rs} -- builds the SpaceCoMP job,
+sends it through SRSPP, waits for \code{JobResult} messages, and decodes the
+returned counts.
+\end{enumerate}
 
 \section{Testing}
 
@@ -1033,19 +1033,26 @@ code and the LeoDOS protocol/cFS code it uses.
 
 \subsection{Rust Unit and Integration Tests}
 
-Rust unit and integration tests run with:
+Rust unit and integration tests run from the relevant crate directories. From
+the repository root, use:
 
 \begin{lstlisting}[style=textblock]
-cargo test
+(cd crates/leodos-spacecomp && cargo test)
+(cd crates/leodos-protocols && cargo test)
 \end{lstlisting}
 
 Most Rust tests are written next to the functions they check. They can be found
 by searching for functions annotated with \code{\#[test]} or
-\code{\#[tokio::test]}. Tests in \pathcode{crates/leodos-spacecomp/} cover
-serialization and deserialization for SpaceCoMP jobs and messages. They also
-cover the planning code that selects roles and assigns collectors to mappers.
-Tests in \pathcode{crates/leodos-protocols/} cover Space Packets, transfer
+\code{\#[tokio::test]}. The main test locations are:
+
+\begin{enumerate}
+\renewcommand{\labelenumi}{\arabic{enumi})}
+\item \pathcode{crates/leodos-spacecomp/} -- tests serialization and
+deserialization for SpaceCoMP jobs and messages, and the planning code that
+selects roles and assigns collectors to mappers.
+\item \pathcode{crates/leodos-protocols/} -- tests Space Packets, transfer
 frames, SDLS frame protection, ISL routing, and SRSPP delivery.
+\end{enumerate}
 
 \subsection{Rust Tests Linked Against cFS Stubs}
 
@@ -1076,7 +1083,7 @@ WordCount SpaceCoMP app on each simulated satellite, submits a job with
 \code{leodos-ground}, waits for \code{JobResult} messages, and checks that the
 ground tool prints a word-count result.
 
-\subsection{Coverage}
+\subsection{Code Coverage}
 
 Coverage for SpaceCoMP code and the LeoDOS protocol/cFS code it uses is
 generated with:
@@ -1085,19 +1092,16 @@ generated with:
 make spacecomp-coverage
 \end{lstlisting}
 
-This target runs the \code{leodos-spacecomp} and \code{leodos-protocols} tests
-and writes a JSON coverage report for \code{leodos-spacecomp},
-\code{leodos-protocols}, and \code{leodos-libcfs}. The script
-\pathcode{tools/spacecomp/coverage_scope.py} filters the JSON to the files
-counted here: all source files in \code{crates/leodos-spacecomp/} plus the
-protocol and cFS wrapper files used by the SpaceCoMP runtime. Unrelated LeoDOS
-protocol implementations are left out.
+This report counts the SpaceCoMP crate and the LeoDOS code used by SpaceCoMP
+at runtime, including the relevant protocol code and cFS wrappers. LeoDOS also
+provides implementations of additional protocols that SpaceCoMP does not use.
+Those implementations are outside this coverage evaluation.
 
 Line coverage is the percentage of source lines executed at least once.
 Function coverage is the percentage of functions called at least once. Branch
 coverage is the percentage of conditional branches taken.
 
-The latest report gives:
+The latest measured report is for commit \code{9597461}:
 
 \Needspace{8\baselineskip}
 \begingroup
@@ -1117,5 +1121,7 @@ Total & 67.23\% & 66.99\% & 62.45\% \\
 \endgroup
 
 These numbers do not include the end-to-end WordCount test.
+Full code coverage is required before this implementation should be considered
+flight-ready. Reaching that level is left for future work.
 
 \end{document}
