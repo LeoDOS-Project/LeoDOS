@@ -75,7 +75,7 @@ endif
 
 # The "LOCALTGTS" defines the top-level targets that are implemented in this makefile
 # Any other target may also be given, in that case it will simply be passed through.
-LOCALTGTS := doc usersguide osalguide prep all clean install distclean test lcov check docker-build docker-prep docker-all docker-install docker-run docker-shell docker-test cfs-test spacecomp-coverage spacecomp-wordcount-smoke nos3-demo-build nos3-demo-up nos3-demo-down eosim-gen
+LOCALTGTS := doc docs usersguide osalguide prep all clean install distclean test lcov check docker-build docker-prep docker-all docker-install docker-run docker-shell docker-test cfs-test spacecomp-coverage spacecomp-wordcount-smoke nos3-demo-build nos3-demo-up nos3-demo-down eosim-gen
 OTHERTGTS := $(filter-out $(LOCALTGTS),$(MAKECMDGOALS))
 
 # As this makefile does not build any real files, treat everything as a PHONY target
@@ -181,7 +181,7 @@ osalguide:
 # that is used to indicate the prep step has been done.  This way
 # the prep step does not need to be done explicitly by the user
 # as long as the default options are sufficient.
-$(filter-out prep distclean check docker-build docker-prep docker-all docker-install docker-run docker-shell docker-test cfs-test spacecomp-wordcount-smoke nos3-demo-build nos3-demo-up nos3-demo-down eosim-gen,$(LOCALTGTS)): $(O)/.prep
+$(filter-out prep distclean check docs docker-build docker-prep docker-all docker-install docker-run docker-shell docker-test cfs-test spacecomp-wordcount-smoke nos3-demo-build nos3-demo-up nos3-demo-down eosim-gen,$(LOCALTGTS)): $(O)/.prep
 
 # Docker targets for building on macOS
 docker-build:
@@ -205,6 +205,23 @@ docker-shell:
 docker-test:
 	docker compose run --rm cfs-test bash -c \
 		"[ -f build/.prep ] || make SIMULATION=native prep && cd crates/leodos-protocols && cargo test --features=cfs"
+
+# Build the documentation site and the Rust API documentation published within it.
+docs:
+	cd site && npm ci && npm run build
+	$(MAKE) docker-build
+	$(MAKE) docker-prep
+	docker compose run --rm cfs-build \
+		cargo doc --manifest-path crates/leodos-protocols/Cargo.toml \
+		--features=cfs,tokio --no-deps
+	docker compose run --rm cfs-build \
+		cargo doc --manifest-path crates/leodos-spacecomp/Cargo.toml --no-deps
+	docker compose run --rm cfs-build \
+		cargo doc --manifest-path crates/leodos-libcfs/Cargo.toml --no-deps
+	mkdir -p site/build/rustdoc
+	cp -R crates/leodos-protocols/target/doc/. site/build/rustdoc/
+	cp -R crates/leodos-spacecomp/target/doc/. site/build/rustdoc/
+	cp -R crates/leodos-libcfs/target/doc/. site/build/rustdoc/
 
 # Run cFE-stub-linked unit tests inside the cFS build container.
 # Requires `make prep && make` to have built
