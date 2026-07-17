@@ -101,7 +101,7 @@
 
 \title{SpaceCoMP System Description}
 \author{Klas Segeljakt}
-\date{July 10, 2026}
+\date{July 17, 2026}
 
 \begin{document}
 \maketitle
@@ -150,8 +150,8 @@ instead of treating each spacecraft as an isolated source of imagery.
 
 Together, onboard compute and inter-satellite links make it possible to process
 data where it is collected in orbit, move intermediate results through the
-constellation, and downlink only the final compressed result through a satellite
-that has line of sight to ground.
+constellation, and downlink only the final result, rather than all raw data,
+through a satellite that has line of sight to ground.
 \Needspace{3\baselineskip}
 The remaining challenge is not whether live
 Earth observation is technically possible, but how to make it programmable: how
@@ -198,7 +198,7 @@ The remainder of this document is structured as follows. Section 2 describes
 the Rust interface used by SpaceCoMP applications and ground-side job
 submission. Section 3 gives a minimal example of a SpaceCoMP application.
 Section 4 describes the system model: constellation layout, communication
-assumptions, execution, link protection, and software updates. Section 5
+assumptions, fixed capacities, availability, link protection, and software updates. Section 5
 describes the protocols used to carry jobs through the constellation: plan
 construction, lifecycle, messages, packets, frames, routing, reliable delivery,
 and link protection. Section 6 describes the LeoDOS implementation and the
@@ -525,25 +525,26 @@ how packets are carried over links, and how those links are protected.
 };
 \node[layer, below=0pt of transport] (network) {
   \textbf{Network}\\
-  \spacecompstack{ISL Routing}\quad
-  \ccsdsstack{Space Packets}
+  \spacecompstack{ISL Routing}
 };
 \node[layer, below=0pt of network] (datalink) {
   \textbf{Data Link}\\
-  \ccsdsstack{TC, TM, and AOS Transfer Frames}\quad
-  \ccsdsstack{SDLS}\quad
-  \ccsdsstack{SDLS Key Management}
+  \ccsdsstack{Space Packets}\quad
+  \ccsdsstack{Transfer Frames}\quad
+  \ccsdsstack{Space Data Link Security}\quad
+  \ccsdsstack{Security Key Management}
 };
 \node[layer, below=0pt of datalink] (coding) {
   \textbf{Coding}\\
   \ccsdsstack{Randomization}\quad
-  \ccsdsstack{Forward Error Correction}\quad
-  \ccsdsstack{CLTU and CADU}
+  \ccsdsstack{Forward Error Correction}\\[1mm]
+  \ccsdsstack{Command Link Transmission Units}\quad
+  \ccsdsstack{Channel Access Data Units}
 };
 \node[layer, below=0pt of coding] (physical) {
   \textbf{Physical}\\
-  \missionstack{Optical ISLs}\quad
-  \missionstack{RF Ground Links}
+  \missionstack{Optical Inter-Satellite Links}\quad
+  \missionstack{Radio-Frequency Ground Links}
 };
 \node[below=3mm of physical, font=\scriptsize] {
   \spacecompstack{SpaceCoMP/LeoDOS}\quad
@@ -590,7 +591,10 @@ when some bits are changed during transmission. Internally, the bits in each
 frame are randomized to avoid long runs of identical bits, making it easier for
 the receiver to distinguish one bit from the next. Coding also adds forward
 error correction, which appends redundant bits so that the receiver can correct
-some bit errors introduced during transmission.
+some bit errors introduced during transmission. For ground-to-satellite
+transmission, the encoded data is placed in a \emph{CLTU (Command Link
+Transmission Unit)}. Satellite-to-ground and inter-satellite transmission use
+a \emph{CADU (Channel Access Data Unit)}.
 
 \item \textbf{Physical.} Provides physical transmission over the direct link.
 Data sent between satellites uses optical links, while data sent between
@@ -614,19 +618,21 @@ For collector-to-mapper pairing, SpaceCoMP provides a Hungarian solver and a
 Jonker-Volgenant solver for the same linear assignment problem; both minimize
 communication cost between selected collectors and candidate mappers.
 
-The job also specifies reducer placement. \code{LineOfSight} puts the reducer at
-the selected ground gateway to shorten the final downlink route.
-\code{CenterOfAoi} puts the reducer near the center of the AOI to reduce
-mapper-to-reducer traffic. The resulting plan records the selected roles,
-collector-to-mapper assignment, grid-space AOI, reducer placement, and estimated
-job cost.
+The address from which the job was submitted identifies the ground station that
+should receive the result. The job also specifies reducer placement.
+\code{LineOfSight} puts the reducer at a satellite that has line of sight to
+that ground station, shortening the final route. \code{CenterOfAoi} puts the
+reducer near the center of the AOI to reduce mapper-to-reducer traffic. The
+resulting plan records the selected roles, collector-to-mapper assignment,
+grid-space AOI, reducer placement, and estimated job cost.
 
 After planning, the coordinator sends assignments to the selected satellites. A collector
 assignment contains the mapper address and partition identifier. A mapper
 assignment contains the reducer address and the number of collectors whose
 output the mapper must wait for. A reducer assignment contains the
-line-of-sight gateway address and the number of mapper outputs expected by the
-reducer.
+target ground-station address and the number of mapper outputs expected by the
+reducer. The reducer sends the result to that address, and ISL routing selects
+the gateway used to reach it.
 
 \subsection{Job Lifecycle}
 
@@ -677,7 +683,7 @@ SpaceCoMP nodes exchange the following SpaceComp message types while a job runs.
 \code{SubmitJob} & Carries the job definition: AOI, data volume, processing factors, reduction factors, and planning flags. \\
 \code{AssignCollector} & Gives the collector its mapper address and partition identifier. \\
 \code{AssignMapper} & Gives the mapper its reducer address and expected collector count. \\
-\code{AssignReducer} & Gives the reducer the line-of-sight gateway address and expected mapper count. \\
+\code{AssignReducer} & Gives the reducer the target ground-station address and expected mapper count. \\
 \code{CollectData} & Carries collector output to a mapper. \\
 \code{MapData} & Carries mapper output to the reducer. \\
 \code{CollectDone} & Internal completion marker for the collector-to-mapper edge when sender and receiver are in the same node. \\
@@ -701,12 +707,21 @@ same node, the runtime uses the corresponding \code{CollectDone},
 completion marker.
 
 \subsection{Messages, Packets, and Frames}
+This section introduces the SpaceComp message, packet, and transfer-frame
+formats used by the protocols that follow.
 SpaceComp nodes communicate by sending messages. Messages are segmented into
 packets. A transfer frame carries multiple packets on one link.
 Tables~\ref{tab:spacecomp-message-format}, \ref{tab:packet-format}, and
 \ref{tab:transfer-frame-format} define the SpaceComp message, packet, and
 transfer-frame formats, respectively. Sizes are shown in bits, and headers
 occupy whole bytes on the wire.
+
+\subsubsection{SpaceComp Messages}
+
+SpaceComp nodes send SpaceComp messages to submit jobs, assign roles, exchange
+role data, mark completion, and return final results. The message type says how
+the payload should be interpreted, and the job identifier ties the message to
+one job.
 
 \Needspace{7\baselineskip}
 \begin{table}[H]
@@ -732,10 +747,63 @@ Payload & Variable & Message contents interpreted according to the message type.
 \endgroup
 \end{table}
 
+\subsubsection{Space Packets}
+
+SpaceCoMP carries SpaceComp messages in \emph{Space Packets}. A Space Packet
+has a six-byte primary header and a variable data field. CCSDS (Consultative
+Committee for Space Data Systems) defines this format in 133.0-B-2, \emph{Space
+Packet Protocol}.\footnote{\url{https://ccsds.org/Pubs/133x0b2e2.pdf}} The
+primary header contains an \emph{APID (Application Process Identifier)}, which
+identifies the receiving application endpoint, and a sequence-control field,
+which orders and segments related packets. The APID identifies which local app
+receives the packet after it reaches its destination satellite. The packet data
+length field is 16 bits and stores the size of the packet data field minus one.
+Its maximum value is 65535, so one Space Packet can carry at most 65536 bytes
+after the six-byte primary header.
+
+\subsubsection{cFE Secondary Headers}
+
+The Secondary-header flag indicates whether a secondary header follows the
+Space Packet primary header. When the flag is set, the Packet Type field selects
+the Telecommand or Telemetry secondary-header format. cFE (core Flight
+Executive) uses a different secondary header for each type. A Telecommand packet
+has a two-byte secondary header containing one reserved bit, a seven-bit
+function code, and an eight-bit command checksum. A Telemetry packet has a
+six-byte secondary header containing its timestamp. Four spare bytes follow
+this header to keep the telemetry payload aligned.
+
+SpaceCoMP sets the Secondary-header flag and currently uses Telecommand packets
+for all SRSPP traffic. This traffic uses function code zero as its single cFE
+command code; the SpaceComp message type carries the actual SpaceCoMP operation.
+The secondary headers are not SpaceCoMP fields and do not provide link security.
+Their placement is shown with the Space Packet secondary-header layout in CCSDS
+133.0-B-2.\footnote{\url{https://ccsds.org/Pubs/133x0b2e2.pdf\#page=36.44}}
+
+\subsubsection{ISL Routing Header}
+
+An ISL routing header follows the cFE secondary header. It contains a
+two-byte target address identifying the satellite or ground station that should
+receive the packet.
+
+\Needspace{42\baselineskip}
+\subsubsection{SRSPP Header}
+
+An SRSPP (Simple Reliable Space Packet Protocol) header follows the ISL routing
+header. Its four bytes contain a two-byte source address, an eight-bit
+connection ID, and one byte containing the protocol version, packet type, and
+four spare bits. The source address identifies the satellite or ground station
+that sent the packet. By identifying who sent each packet, the source address
+allows the receiver to maintain a connection with that specific sender. The
+connection ID identifies one connection created by that sender. The protocol
+version identifies the SRSPP header format. The packet type identifies the type
+of packet: Data, ACK (acknowledgment), or End-of-stream. The fourth packet-type
+value is reserved. The spare bits are set to zero.
+
 \Needspace{10\baselineskip}
 \begin{table}[H]
 \centering
 \begingroup
+\small
 \renewcommand{\arraystretch}{1.05}
 \caption{Packet format used below SpaceComp messages and for transport control signals.}
 \label{tab:packet-format}
@@ -758,27 +826,55 @@ Space Packet & Sequence count & 14 bits & Packet sequence number. \\
 \rowcolor{layerblue}
 Space Packet & Packet data length & 16 bits & Packet data length minus one. \\
 \rowcolor{layergray}
-cFE telecommand & Function code & 8 bits & cFE command code. \\
+cFE secondary header & Reserved & 1 bit & \textbf{Present if type is Telecommand.} Set to zero. \\
 \rowcolor{layergray}
-cFE telecommand & Checksum & 8 bits & cFE command checksum. \\
+cFE secondary header & Function code & 7 bits & \textbf{Present if type is Telecommand.} cFE command code. \\
+\rowcolor{layergray}
+cFE secondary header & Checksum & 8 bits & \textbf{Present if type is Telecommand.} cFE command checksum. \\
+\rowcolor{layergray}
+cFE secondary header & Time & 48 bits & \textbf{Present if type is Telemetry.} Packet timestamp. \\
+\rowcolor{layergray}
+cFE telemetry header & Spare & 32 bits & \textbf{Present if type is Telemetry.} Keeps the payload aligned; set to zero. \\
 \rowcolor{layergreen}
 ISL routing & Target address & 16 bits & Destination satellite or ground station. \\
 \rowcolor{layerpurple}
 SRSPP & Source address & 16 bits & Sender satellite or ground station. \\
 \rowcolor{layerpurple}
-SRSPP & Connection ID & 8 bits & Distinguishes concurrent connections between the same sender and receiver. \\
+SRSPP & Connection ID & 8 bits & Connection created by the sender. \\
 \rowcolor{layerpurple}
 SRSPP & Version & 2 bits & SRSPP version. \\
 \rowcolor{layerpurple}
-SRSPP & Packet type & 2 bits & Data, acknowledgement, or end-of-stream. \\
+SRSPP & Packet type & 2 bits & Data, ACK, End-of-stream, or reserved. \\
 \rowcolor{layerpurple}
 SRSPP & Spare & 4 bits & Reserved; set to zero. \\
 \rowcolor{layerpurple}
-SRSPP & Payload bytes & Variable & Data, acknowledgement, or end-of-stream fields. \\
+SRSPP & Message bytes & Variable & \textbf{Present if type is Data.} Bytes from the message. \\
+\rowcolor{layerpurple}
+SRSPP & Cumulative ACK & 16 bits & \textbf{Present if type is ACK.} Highest sequence count received without a preceding gap. \\
+\rowcolor{layerpurple}
+SRSPP & Selective bitmap & 16 bits & \textbf{Present if type is ACK.} Marks which of the next 16 sequence counts after the cumulative ACK were received. \\
 \bottomrule
 \end{tabular}
 \endgroup
 \end{table}
+
+\subsubsection{Transfer Frames}
+
+A transfer frame is a container for one or more Space Packets.
+Transfer frames are transmitted across space links. A space link can have
+multiple virtual channels. Each virtual channel is a numbered traffic stream
+with its own frame counter, so receivers can track frame order separately for
+different kinds of traffic. This lets job traffic and management traffic share
+the same link.
+SpaceCoMP uses CCSDS TC (Telecommand) transfer frames\footnote{\url{https://ccsds.org/Pubs/232x0b4e1c1.pdf}}
+for ground-to-satellite job submission, CCSDS TM (Telemetry) transfer
+frames\footnote{\url{https://ccsds.org/Pubs/132x0b3.pdf}} for
+satellite-to-ground results, and CCSDS AOS (Advanced Orbiting Systems) transfer
+frames\footnote{\url{https://ccsds.org/Pubs/732x0b4.pdf}} for
+inter-satellite links. SDLS (Space Data Link Security) adds the security header
+and trailer shown in Table~\ref{tab:transfer-frame-format}. Frames do not need a
+packet-count field: the receiver reads the frame data field from left to right,
+using each Space Packet's length field to find the next packet.
 
 \Needspace{14\baselineskip}
 \begin{table}[H]
@@ -814,21 +910,16 @@ Transfer frame & Optional trailer & Variable & Frame-type-specific link fields. 
 \endgroup
 \end{table}
 
-\subsection{SpaceComp Messages}
-SpaceComp nodes send SpaceComp messages to submit jobs, assign roles, exchange
-role data, mark completion, and return final results. The message type says how
-the payload should be interpreted, and the job identifier ties the message to
-one job.
-
 \subsection{SpaceCoMP Channels}
 
-SpaceCoMP channels are an abstraction above SRSPP for sending data to the next
-destination in a job. Application code uses a channel without knowing whether
-that destination is on the same satellite or another satellite.
+SpaceCoMP channels allow application code to send data between assigned roles
+in a job without knowing whether the receiving role runs on the same satellite
+or another satellite.
 
-When sender and receiver run on different satellites, the node sends SpaceComp
-messages through SRSPP and the router. When they run on the same satellite, it
-places the same SpaceComp messages in an in-memory queue instead.
+When the sending and receiving roles run on different satellites, SpaceComp
+messages pass through the lower layers of the communication protocol stack.
+When both roles run on the same satellite, the same messages are delivered
+directly through an in-memory queue instead.
 
 Each SpaceComp message includes its job identifier and message type. The
 receiving node uses these fields to deliver assignments and data to the correct
@@ -870,7 +961,8 @@ A SpaceComp message that does not fit in one Space Packet is divided into a
 first packet, zero or more continuation packets, and a final packet. The
 two-bit Sequence Flags field in the Space Packet header marks these packets as
 \code{First}, \code{Continuation}, and \code{Last}. A message that fits in one
-packet uses \code{Unsegmented}.
+packet uses \code{Unsegmented}. ACK and End-of-stream packets also use
+\code{Unsegmented}.
 
 \subsubsection{Sliding Windows}
 
@@ -882,6 +974,8 @@ Figure~\ref{fig:srspp-window} visualizes an example SRSPP sender window. The win
 one slot for each packet that has been sent but not yet acknowledged. Each
 packet in the window is identified by its sequence number. SRSPP reuses
 the 14-bit Sequence Count field in the Space Packet header for this number.
+Data and End-of-stream packets use this field as their position within the
+connection.
 The example uses a window size of four packets. Packets 0--2 have already been
 acknowledged and removed from the window. Packet 3 is the first unacknowledged
 packet, so the window starts there. Packets 3--6 occupy the four available
@@ -927,6 +1021,7 @@ with the remaining bytes.
 
 \subsubsection{Acknowledgements}
 
+ACK packets set the Sequence Count field in the Space Packet header to zero.
 Figure~\ref{fig:srspp-ack} visualizes how an SRSPP acknowledgment reports what
 the receiver has received. An acknowledgment combines one cumulative sequence
 number with a selective bitmap. In the example, the receiver has packets 0, 1,
@@ -1071,20 +1166,20 @@ storing and reassembling packets that arrive out of order, each with a
 different tradeoff between memory use and computation:
 
 \begin{itemize}
-\item \textbf{Fast Receiver.} Prioritizes speed by reserving one slot for each
+\item \textbf{Fast Reassembler.} Prioritizes speed by reserving one slot for each
 packet that may arrive out of order. The packet's sequence number determines
 which slot is used. Each slot reserves the maximum packet payload size, even
 when the payload is smaller. Once the missing earlier packets arrive, the
 stored payloads can be retrieved directly and appended in order to a separate
 reassembly buffer. This avoids moving stored payloads but uses the most memory.
 
-\item \textbf{Packed Receiver.} Reduces memory use by storing out-of-order
+\item \textbf{Packed Reassembler.} Reduces memory use by storing out-of-order
 payloads contiguously in one buffer. Separate records identify where the
 payload for each sequence number is stored. Once the missing earlier packets
 arrive, the payloads are copied in order to a separate reassembly buffer. This
-uses less memory than the Fast Receiver but requires additional copying.
+uses less memory than the Fast Reassembler but requires additional copying.
 
-\item \textbf{Lite Receiver.} Uses a single buffer for both out-of-order
+\item \textbf{Lite Reassembler.} Uses a single buffer for both out-of-order
 payloads and message reassembly. A payload is placed at a position determined
 by its sequence number, leaving space for missing earlier packets. Once those
 packets arrive, the completed message occupies the beginning of the buffer.
@@ -1093,12 +1188,12 @@ toward the beginning to reclaim its space. This uses the least memory but
 requires more data movement.
 \end{itemize}
 
-SRSPP acknowledges a packet only after its payload has been stored. With a
-receive window of \(W\) packets and a maximum packet payload of \(P\) bytes, at
-most \(W - 1\) packet payloads can wait out of order. Temporary storage must
-therefore hold at least \((W - 1)P\) bytes. A message may be longer than the
-window because every stored packet is acknowledged independently, allowing the
-sender to move the window forward.
+SRSPP acknowledges a packet only after the reassembler has stored its payload.
+A receive window of \(W\) packets permits at most \(W - 1\) packets to arrive
+after a missing packet. If each packet contains at most \(P\) payload bytes,
+storage for out-of-order payloads must therefore hold at least \((W - 1)P\)
+bytes. This guarantees that every acknowledged payload remains available for
+reassembly.
 
 \subsubsection{Configuration}
 
@@ -1118,6 +1213,8 @@ mission.
 \toprule
 \textbf{Side} & \textbf{Setting} & \textbf{Default} & \textbf{Meaning} \\
 \midrule
+Both & Window size & 8 packets & Maximum number of packets in flight on one connection. \\
+Both & Maximum packet size & 512 bytes & Maximum size of one Space Packet, including its headers. \\
 Sender & Source address & Mission-defined & Address written into outgoing SRSPP packets. \\
 Sender & APID & Mission-defined & Space Packet APID used for outgoing SRSPP packets. \\
 Sender & cFE function code & 0 & cFE command code used for outgoing SRSPP packets. \\
@@ -1126,12 +1223,33 @@ Sender & Maximum retransmits & Unlimited & Optional limit on retransmissions aft
 Receiver & Local address & Mission-defined & Address that identifies the receiving satellite or ground station. \\
 Receiver & APID & Mission-defined & Space Packet APID accepted by the receiver. \\
 Receiver & cFE function code & 0 & cFE command code used for outgoing acknowledgments. \\
+Receiver & Reassembler & Packed & Mechanism used to store and reassemble out-of-order packets. \\
+Receiver & Reassembly capacity & 8192 bytes & Maximum size of one reassembled message. \\
 Receiver & Immediate acknowledgments & Enabled & Whether the receiver sends an acknowledgment as soon as it receives a packet. \\
 Receiver & Acknowledgment delay & 100 ticks & Time to wait before sending a delayed acknowledgment. \\
+Receiver & Progress timeout & Disabled & Optional time to wait before skipping a missing packet. \\
 \bottomrule
 \end{tabular}
 \endgroup
 \end{table}
+
+The source and local addresses identify the two participants in a connection.
+The APID identifies the application endpoint that receives SRSPP packets, while
+the cFE function code identifies the command used for data and acknowledgment
+packets. Window size and maximum packet size bound the data that may be in
+flight, while the retransmission timeout determines how long the sender waits
+before trying again. Maximum retransmits may impose a finite delivery limit;
+leaving it unlimited preserves reliable delivery when a link remains
+unavailable for an extended period.
+
+The selected reassembler determines how out-of-order packets are stored, as
+described above. Reassembly capacity limits the size of a completed message,
+regardless of how many Space Packets carry it. Immediate acknowledgments are
+enabled by default. When they are disabled, the acknowledgment delay determines
+how long the receiver waits so that one acknowledgment can cover several
+packets. Progress timeout is disabled by default because skipping a missing
+packet would weaken the reliable-delivery guarantee. A mission may enable it
+only when continuing after a gap is preferable to reliable delivery.
 
 \subsection{ISL Routing}
 ISL routing is a custom protocol invented by LeoDOS and used by SpaceCoMP to
@@ -1164,37 +1282,6 @@ which selects a shortest route through the constellation grid without
 considering physical link distance. A mission may define another routing
 algorithm.
 
-\subsection{Space Packets}
-SpaceCoMP carries SpaceComp messages in \emph{Space Packets}. A Space Packet
-has a six-byte primary header and a variable data field. CCSDS (Consultative
-Committee for Space Data Systems) defines this format in 133.0-B-2, \emph{Space
-Packet Protocol}.\footnote{\url{https://ccsds.org/Pubs/133x0b2e2.pdf}} The
-primary header contains an \emph{APID (Application Process Identifier)}, which
-identifies the receiving application endpoint, and a sequence-control field,
-which orders and segments related packets. The APID is used after routing: when
-a packet reaches its destination satellite, the router uses the APID to choose
-which local app receives the packet. The packet data length field is 16 bits and
-stores the size of the packet data field minus one. Its maximum value is 65535,
-so one Space Packet can carry at most 65536 bytes after the six-byte primary
-header. Some of those bytes are used by the cFE secondary header and the routing
-and transport headers. When SpaceComp data is larger than the remaining payload
-space, SRSPP segments it across multiple Space Packets.
-
-\subsubsection{cFE Telecommand Header}
-A cFE (core Flight Executive) telecommand packet adds a two-byte secondary
-header after the Space Packet primary header. The first byte is a function code
-used by the receiving application to dispatch the command. The second byte is
-the cFE command checksum. This header is not a SpaceCoMP field and does not
-provide link security.
-
-SpaceCoMP uses this header because packets move between cFE apps as command
-packets on each satellite. This traffic uses function code zero as its single cFE
-command code; the SpaceComp message type carries the actual SpaceCoMP operation.
-The cFE
-telecommand header placement is shown with the Space Packet secondary-header
-layout in CCSDS
-133.0-B-2.\footnote{\url{https://ccsds.org/Pubs/133x0b2e2.pdf\#page=36.44}}
-
 \subsection{Flow Control}
 
 Flow control prevents a sender from overwhelming the finite storage available
@@ -1213,22 +1300,6 @@ Dropped packets do not reach the receiver and are therefore not acknowledged.
 SRSPP retains each unacknowledged packet in the sender's sliding window and
 retransmits it. If every window slot remains occupied by unacknowledged packets,
 the sender waits for an acknowledgment before transmitting another packet.
-
-\subsection{Transfer Frames}
-A transfer frame is a container for one or more Space Packets.
-Transfer frames are transmitted across space links. A space link can have
-multiple virtual channels. Each virtual channel is a numbered traffic stream
-with its own frame counter, so receivers can track frame order separately for
-different kinds of traffic. This lets job traffic and management traffic share
-the same link.
-SpaceCoMP uses CCSDS TC transfer frames\footnote{\url{https://ccsds.org/Pubs/232x0b4e1c1.pdf}}
-for ground-to-satellite job submission, CCSDS TM transfer
-frames\footnote{\url{https://ccsds.org/Pubs/132x0b3.pdf}} for
-satellite-to-ground results, and CCSDS AOS transfer
-frames\footnote{\url{https://ccsds.org/Pubs/732x0b4.pdf}} for
-inter-satellite links. Frames do not need a
-packet-count field: the receiver reads the frame data field from left to right,
-using each Space Packet's length field to find the next packet.
 
 \subsection{Space Data Link Security}
 \emph{SDLS (Space Data Link Security)} protects transfer frames on a link.
@@ -1303,11 +1374,12 @@ Rust is memory safe by default: a program written in safe Rust cannot create dan
 references, use memory after it has been freed, free the same allocation twice,
 or create data races through unsynchronized shared mutation. Array indexing is
 bounds-checked, so an index error cannot access memory outside the allocation.
-Code must explicitly opt into \code{unsafe} to
-use operations that the compiler cannot fully check. LeoDOS uses \code{unsafe}
-only where it interacts with cFS C APIs. cFS is written in C, and Rust cannot
-prove properties about C code; the Rust compiler must instead assume the C API
-contracts.\footnote{\url{https://doc.rust-lang.org/std/keyword.unsafe.html}}
+Code must explicitly opt into \code{unsafe} to use operations that the compiler
+cannot fully check. SpaceCoMP code and the communication protocols described in
+this document are written in safe Rust. Unsafe Rust remains necessary at C
+boundaries, where Rust calls cFS or simulator APIs (application programming
+interfaces). Rust cannot prove properties about C code; the compiler must
+instead assume the contracts of those APIs.\footnote{\url{https://doc.rust-lang.org/std/keyword.unsafe.html}}
 
 \subsubsection{No Standard Library}
 Rust code that runs in cFS does not depend on the Rust standard library. This
@@ -1412,7 +1484,7 @@ libraries and link the produced libraries as cFS apps. The relevant crates are:
 SpaceCoMP programming interface, job structure, plan construction, message
 format, and cFS node runtime.
 \item \rustdoclink{leodos_protocols}{crates/leodos-protocols/} -- contains
-addressing, ISL routing, Space Packets, SRSPP, gossip, transfer-frame
+addressing, ISL routing, Space Packets, SRSPP, transfer-frame
 composition, and SDLS. This crate contains no unsafe code. The crate root
 forbids unsafe Rust.
 \item \rustdoclink{leodos_libcfs}{crates/leodos-libcfs/} -- contains the Rust
@@ -1442,10 +1514,16 @@ embedded execution. The main external Rust libraries used by the flight crates a
 \cratelink{aes-gcm}{aes-gcm} & AES-GCM authenticated encryption for the SDLS implementation. \\
 \cratelink{crc}{crc} & Frame and command checksums used by protocol code. \\
 \cratelink{libm}{libm} & Floating-point math functions in crates that also need to build without the Rust standard library. \\
-\cratelink{libc}{libc}, \cratelink{bindgen}{bindgen}, \cratelink{cc}{cc} & C ABI types, generated cFS/NOS3/42 bindings, and C build integration at the FFI boundary. \\
+\cratelink{libc}{libc}, \cratelink{bindgen}{bindgen}, \cratelink{cc}{cc} & C types, generated Rust bindings, and build integration for C libraries. \\
 \bottomrule
 \end{longtable}
 \endgroup
+
+\cratelink{bindgen}{bindgen} generates Rust bindings for cFS, NOS3 (NASA
+Operational Simulator for Small Satellites), and 42, NASA's spacecraft
+simulation program. \cratelink{libc}{libc} supplies types for the C ABI
+(application binary interface), while \cratelink{cc}{cc} integrates C code
+through Rust's FFI (foreign function interface).
 
 Ground tools and local simulations use additional host-side libraries that are
 not part of the flight execution model. \cratelink{tokio}{tokio} provides the
@@ -1514,6 +1592,13 @@ loads apps listed in \pathcode{build/exe/cpu1/cf/cfe\_es\_startup.scr},
 including \pathcode{router.so} and the mission-specific SpaceCoMP app shared
 library.
 
+\subsection{Documentation}
+
+Run \code{make docs} from the repository root to build the documentation
+website and the Rust API documentation. The generated website is written to
+\pathcode{site/build/}, with the API pages under
+\pathcode{site/build/rustdoc/}.
+
 \section{Simulation}
 
 SpaceCoMP can be simulated locally with one cFS process per satellite and UDP
@@ -1552,18 +1637,19 @@ make docker-build
 \subsection{Data Link Simulation}
 \label{sec:data-link-simulation}
 
-Inter-satellite links are simulated with \emph{UDP (User Datagram Protocol)}
-sockets on the host. Each router app opens local sockets for its neighbouring
-satellites and for the ground link. Because every satellite is a separate cFS
-process, packets must leave one process and enter another instead of moving
-through shared memory.
+Inter-satellite links are simulated with local \emph{UDP (User Datagram
+Protocol)} sockets inside the Docker container. Each router app opens sockets
+for its neighbouring satellites and for the ground link. Because every
+satellite is a separate cFS process, packets must leave one process and enter
+another instead of moving through shared memory.
 
-UDP replaces only the physical link in the local setup. Packets still pass
-through the ISL router and SRSPP. ISL addresses still identify destinations,
-the router still forwards traffic toward the next hop, and SRSPP still provides
-reliable delivery and stream completion. This keeps link wiring, addressing,
-routing, and transport behavior visible without changing the SpaceCoMP
-application logic.
+One UDP datagram replaces one transfer frame on each simulated link.
+Transfer-frame construction, SDLS, coding, and physical transmission are
+therefore not simulated. Packets still pass through ISL routing and SRSPP. ISL
+addresses still identify destinations, routing still selects each next hop,
+and SRSPP still provides reliable delivery and stream completion. This keeps
+addressing, routing, and transport behavior visible without changing the
+SpaceCoMP application logic.
 
 \subsection{End-to-End Demo}
 
@@ -1780,11 +1866,63 @@ SpaceCoMP currently relies on link protection. Future work should add
 end-to-end encryption for SpaceCoMP job payloads, so job data can remain
 protected across routed communication.
 
+\subsection{Data Compression}
+
+SpaceCoMP does not currently apply a lossless compression algorithm to data
+sent between roles or to the final result. LeoDOS provides implementations of
+CCSDS compression standards, but they are not yet integrated into SpaceCoMP.
+This is separate from the Reduce method: SpaceCoMP returns its final result
+instead of all raw and intermediate data. Future work should allow a mission to
+select compression for data sent between roles and for results.
+
 \subsection{Congestion Control}
 
 SRSPP currently uses a configured window to limit how many packets a sender has
 in flight, but it does not adapt that window to shared-link load. Future work
 should add congestion control so SRSPP can adjust sending behavior when several
 jobs or senders compete for the same ISL or ground link.
+
+\clearpage
+\appendix
+\section{Glossary}
+
+\begingroup
+\renewcommand{\arraystretch}{0.95}
+\begin{longtable}{M{0.18\textwidth} M{0.72\textwidth}}
+\caption{Abbreviations used in this document.}\\
+\toprule
+\textbf{Abbreviation} & \textbf{Meaning} \\
+\midrule
+\endhead
+ABI & Application binary interface \\
+ACK & Acknowledgment \\
+AES-GCM & Advanced Encryption Standard in Galois/Counter Mode \\
+AOI & Area of interest \\
+AOS & Advanced Orbiting Systems \\
+API & Application programming interface \\
+APID & Application Process Identifier \\
+CADU & Channel Access Data Unit \\
+CCSDS & Consultative Committee for Space Data Systems \\
+cFE & core Flight Executive \\
+cFS & Core Flight System \\
+CFDP & CCSDS File Delivery Protocol \\
+CLTU & Command Link Transmission Unit \\
+FFI & Foreign function interface \\
+ISL & Inter-satellite link \\
+LEO & Low Earth orbit \\
+LOS & Line of sight \\
+NOS3 & NASA Operational Simulator for Small Satellites \\
+OSAL & Operating System Abstraction Layer \\
+PSP & Platform Support Package \\
+RF & Radio frequency \\
+SA & Security Association \\
+SDLS & Space Data Link Security \\
+SRSPP & Simple Reliable Space Packet Protocol \\
+TC & Telecommand \\
+TM & Telemetry \\
+UDP & User Datagram Protocol \\
+\bottomrule
+\end{longtable}
+\endgroup
 
 \end{document}
