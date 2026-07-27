@@ -101,7 +101,7 @@
 
 \title{SpaceCoMP System Description}
 \author{Klas Segeljakt}
-\date{July 17, 2026}
+\date{July 27, 2026}
 
 \begin{document}
 \maketitle
@@ -183,9 +183,12 @@ satellites one of three roles: \emph{collector}, \emph{mapper}, or
 Every satellite runs the same application binary. The role assigned to a
 satellite determines which application method it runs for that job. A collector
 runs \emph{Collect}, which acquires input for one assigned partition of the AOI.
-A mapper runs \emph{Map}, which processes one collector output independently. A
-reducer runs \emph{Reduce}, which receives the mapper outputs and emits the final
-result.
+A mapper runs \emph{Map}, which processes the outputs from its assigned
+collectors. A reducer runs \emph{Reduce}, which receives the mapper outputs and
+emits the final result.
+
+In prose, \emph{SpaceCoMP} names the programming model. Rust identifiers use
+\code{SpaceComp}, following the capitalization used for Rust type names.
 
 \subsection{Document Overview}
 
@@ -224,9 +227,9 @@ performed by the three roles.
 \begin{lstlisting}[style=rustblock]
 pub trait SpaceComp {
     fn init(&mut self) -> Result<(), SpaceCompError> { Ok(()) }
-    async fn collect(&mut self, tx: impl Tx) -> Result<(), SpaceCompError>;
-    async fn map(&mut self, data: &[u8], tx: impl Tx) -> Result<(), SpaceCompError>;
-    async fn reduce(&mut self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError>;
+    async fn collect(&self, tx: impl Tx) -> Result<(), SpaceCompError>;
+    async fn map(&self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError>;
+    async fn reduce(&self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError>;
 }
 \end{lstlisting}
 
@@ -234,22 +237,30 @@ An application implements that trait for its own type:
 
 \begin{lstlisting}[style=rustblock]
 impl SpaceComp for MyApp {
-    async fn collect(&mut self, tx: impl Tx) -> Result<(), SpaceCompError> { ... }
-    async fn map(&mut self, data: &[u8], tx: impl Tx) -> Result<(), SpaceCompError> { ... }
-    async fn reduce(&mut self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError> { ... }
+    async fn collect(&self, tx: impl Tx) -> Result<(), SpaceCompError> { ... }
+    async fn map(&self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError> { ... }
+    async fn reduce(&self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError> { ... }
 }
 \end{lstlisting}
 
+\code{init} runs once before the node begins accepting jobs. The role methods
+take \code{\&self}, so several assigned roles can run concurrently without
+sharing mutable role state. The application value stores configuration shared
+by those roles. Mutable state used by one Collector, Mapper, or Reducer is
+created inside that method and remains with its asynchronous invocation while
+it runs.
+
 In the Collect method, the application receives a channel for transmitting data
 and sends the bytes collected for one assigned partition. In the Map method, it
-receives one input chunk and sends the mapped output. In the Reduce method, it
-receives a stream of mapper outputs and sends the final result.
+receives a channel carrying data from its assigned Collectors and a channel for
+transmitting mapped output. In the Reduce method, it receives a channel carrying
+Mapper output and a channel for transmitting the final result.
 
 \subsection{Channels}
 
 In the Rust signatures, \code{impl Tx} is the channel used to transmit output
-from a role. \code{impl Rx} is the channel used by the reducer to receive mapper
-outputs. For byte-oriented applications, the relevant channel methods are:
+from a role. \code{impl Rx} is the channel used by a Mapper or Reducer to receive
+input. For byte-oriented applications, the relevant channel methods are:
 
 \begin{lstlisting}[style=rustblock]
 pub trait Tx {
@@ -265,14 +276,14 @@ pub trait Rx {
 
 \subsection{Error Handling}
 
-If the application code of a Collector, Mapper, or Reducer returns an error,
-that Collector, Mapper, or Reducer stops its work for the job and sends a
-failure indication to the same destination that would have received its output.
-A Mapper or Reducer that receives an upstream failure decides whether it can
-still produce valid output or should forward a failure. If the Reducer cannot
-produce a valid final result, it sends a failure indication toward ground.
-Failures in application code do not stop the satellite itself. The satellite can
-still listen for new jobs.
+If application code in a Collector, Mapper, or Reducer returns an error, that
+role stops its work for the job and sends a \code{RoleFailure} message to the
+same destination that would have received its output. The receiving channel
+reports this as a failure rather than application data. A Mapper or Reducer
+decides whether the remaining input is sufficient to continue or whether it
+should send another \code{RoleFailure}. A Reducer that cannot produce a valid
+result sends the failure to ground. Failures in application code do not stop
+the satellite itself. The satellite can still listen for new jobs.
 
 \subsection{Node Runtime}
 
@@ -292,13 +303,14 @@ let node = SpaceCompNode::builder()
 node.start::<MyApp>();
 \end{lstlisting}
 
-\code{app\_fn} constructs an instance of the application type that implements
-\code{SpaceComp}. \code{config} describes the local node and constellation
-parameters used by the runtime. \code{pool} provides bounded packet storage for
+\code{app\_fn} constructs one application instance when the node starts. The
+same instance provides configuration to every assigned role, while each role
+invocation keeps its own mutable state. \code{config} describes the local node
+and constellation parameters used by the runtime.
+\code{pool} provides bounded packet storage for
 transport. \code{store} holds outbound data that cannot be sent immediately.
-\code{reachable} answers whether a destination is currently reachable. When a
-role assignment arrives, the runtime creates the application instance using
-\code{app\_fn} and calls the matching role method.
+\code{reachable} answers whether a destination is currently reachable. The
+runtime calls the matching role method when an assignment arrives.
 
 \subsection{Job Submission}
 
@@ -353,10 +365,10 @@ ground-side code match the result to the submitted job.
 \section{Example}
 
 The code below defines a minimal application type named \code{MyApp}. Its
-Collect method reads the assigned partition, its Map method transforms one
-chunk, and its Reduce method combines all mapper outputs. Helper functions such
-as \code{read\_partition} and \code{transform} are application code, not
-SpaceCoMP interface methods.
+Collect method reads the assigned partition, its Map method transforms the
+chunks received from its Collectors, and its Reduce method combines all mapper
+outputs. Helper functions such as \code{read\_partition} and \code{transform}
+are application code, not SpaceCoMP interface methods.
 
 \Needspace{16\baselineskip}
 \begin{lstlisting}[style=rustblock]
@@ -367,24 +379,28 @@ impl MyApp {
 }
 
 impl SpaceComp for MyApp {
-    async fn collect(&mut self, mut out: impl Tx) -> Result<(), SpaceCompError> {
+    async fn collect(&self, mut out: impl Tx) -> Result<(), SpaceCompError> {
         let bytes = read_partition(out.partition_id())?;
         out.send(&bytes).await?;
         out.done().await
     }
 
-    async fn map(&mut self, data: &[u8], mut out: impl Tx) -> Result<(), SpaceCompError> {
-        let mapped = transform(data)?;
-        out.send(&mapped).await?;
+    async fn map(&self, mut input: impl Rx, mut out: impl Tx) -> Result<(), SpaceCompError> {
+        let mut buf = [0u8; 512];
+        while let Some(chunk) = input.recv(&mut buf).await {
+            let mapped = transform(&buf[..chunk?])?;
+            out.send(&mapped).await?;
+        }
         out.done().await
     }
 
-    async fn reduce(&mut self, mut input: impl Rx, mut out: impl Tx) -> Result<(), SpaceCompError> {
+    async fn reduce(&self, mut input: impl Rx, mut out: impl Tx) -> Result<(), SpaceCompError> {
+        let mut reduced = begin_reduce();
         let mut buf = [0u8; 512];
         while let Some(chunk) = input.recv(&mut buf).await {
-            accumulate(&buf[..chunk?])?;
+            reduce_chunk(&mut reduced, &buf[..chunk?])?;
         }
-        let result = final_result()?;
+        let result = finish_reduce(reduced)?;
         out.send(&result).await?;
         out.done().await
     }
@@ -496,6 +512,7 @@ satellites, and activating it using the mission's normal software-update
 mechanism.
 
 \section{Protocols}
+\label{sec:protocols}
 
 This section describes how a SpaceCoMP job becomes role assignments, how
 SpaceComp messages move between nodes, how messages are segmented into packets,
@@ -626,13 +643,26 @@ reducer near the center of the AOI to reduce mapper-to-reducer traffic. The
 resulting plan records the selected roles, collector-to-mapper assignment,
 grid-space AOI, reducer placement, and estimated job cost.
 
-After planning, the coordinator sends assignments to the selected satellites. A collector
-assignment contains the mapper address and partition identifier. A mapper
-assignment contains the reducer address and the number of collectors whose
-output the mapper must wait for. A reducer assignment contains the
-target ground-station address and the number of mapper outputs expected by the
-reducer. The reducer sends the result to that address, and ISL routing selects
-the gateway used to reach it.
+The coordinator builds each job plan independently. Several jobs may run at the
+same time when their resource use does not conflict. SpaceCoMP does not schedule
+access when two jobs require the same satellite, link, or ground contact at the
+same time.
+
+After planning, the coordinator prepares the receiving roles before the
+Collectors begin sending data. It first assigns the Reducer and waits for a
+\code{ReducerReady} message. It then assigns the Mappers and waits for one
+\code{MapperReady} message from every assigned Mapper before assigning the
+Collectors. These confirmations are necessary because assignment messages sent
+to different satellites may follow different routes and arrive in a different
+order.
+
+A Collector assignment contains the Mapper address and partition identifier.
+A Mapper assignment contains the Reducer address and the number of Collectors
+whose output the Mapper must wait for. A Reducer assignment contains the target
+ground-station address and the number of Mapper outputs expected by the
+Reducer. The Reducer sends the result to that address, and ISL routing selects
+the gateway used to reach it. The coordinator also gives each assignment an
+identifier used by readiness and failure messages.
 
 \subsection{Job Lifecycle}
 
@@ -645,23 +675,28 @@ the gateway used to reach it.
 ]
 \node[actor] (ground) at (0,0) {Ground};
 \node[actor] (coord) at (2.4,0) {Coordinator};
-\node[actor] (collector) at (4.9,0) {Collector};
-\node[actor] (mapper) at (7.1,0) {Mapper};
+\node[actor] (collector) at (4.9,0) {Collectors};
+\node[actor] (mapper) at (7.1,0) {Mappers};
 \node[actor] (reducer) at (9.3,0) {Reducer};
 
 \foreach \n in {ground,coord,collector,mapper,reducer} {
-  \draw[line] (\n.south) -- ++(0,-8.0);
+  \draw[line] (\n.south) -- ++(0,-9.4);
 }
 
 \draw[msg] (0,-0.7) -- node[above,font=\scriptsize] {SubmitJob} (2.4,-0.7);
-\draw[msg] (2.4,-2.1) -- node[above,font=\scriptsize] {AssignCollector} (4.9,-2.1);
+\draw[msg] (2.4,-1.5) -- node[above,font=\scriptsize] {AssignReducer} (9.3,-1.5);
+\draw[msg] (9.3,-2.1) -- node[above,font=\scriptsize] {ReducerReady} (2.4,-2.1);
 \draw[msg] (2.4,-2.8) -- node[above,font=\scriptsize] {AssignMapper} (7.1,-2.8);
-\draw[msg] (2.4,-3.5) -- node[above,font=\scriptsize] {AssignReducer} (9.3,-3.5);
-\draw[msg] (4.9,-4.4) -- node[above,font=\scriptsize] {CollectData} (7.1,-4.4);
-\draw[msg] (7.1,-5.1) -- node[above,font=\scriptsize] {MapData} (9.3,-5.1);
-\draw[msg] (4.9,-5.8) -- node[above,font=\scriptsize] {End-of-stream} (7.1,-5.8);
-\draw[msg] (7.1,-6.5) -- node[above,font=\scriptsize] {End-of-stream} (9.3,-6.5);
-\draw[msg] (9.3,-7.2) -- node[above,font=\scriptsize] {JobResult} (0,-7.2);
+\draw[msg] (7.1,-3.4) -- node[above,font=\scriptsize] {MapperReady (one per Mapper)} (2.4,-3.4);
+\draw[msg] (2.4,-4.1) -- node[above,font=\scriptsize] {AssignCollector} (4.9,-4.1);
+\draw[msg] (4.9,-4.8) -- node[above,font=\scriptsize] {CollectData} (7.1,-4.8);
+\draw[msg] (7.1,-5.3) -- node[above,font=\scriptsize] {MapData} (9.3,-5.3);
+\draw[msg] (4.9,-5.8) -- node[above,font=\scriptsize] {CollectData} (7.1,-5.8);
+\draw[msg] (7.1,-6.3) -- node[above,font=\scriptsize] {MapData} (9.3,-6.3);
+\draw[msg] (4.9,-7.0) -- node[above,font=\scriptsize] {End-of-stream} (7.1,-7.0);
+\draw[msg] (7.1,-7.5) -- node[above,font=\scriptsize] {End-of-stream} (9.3,-7.5);
+\draw[msg] (9.3,-8.2) -- node[above,font=\scriptsize] {JobResult} (0,-8.2);
+\draw[msg] (9.3,-8.7) -- node[above,font=\scriptsize] {End-of-stream} (0,-8.7);
 \end{tikzpicture}
 \caption{SpaceCoMP job lifecycle. The coordinator assigns roles; data then
 flows from collectors to mappers, from mappers to the reducer, and from the
@@ -669,6 +704,8 @@ reducer back toward ground.}
 \end{figure}
 
 SpaceCoMP nodes exchange the following SpaceComp message types while a job runs.
+Appendix~\ref{sec:spacecomp-message-layouts} defines their numerical values and
+payload layouts.
 
 \Needspace{10\baselineskip}
 \begin{table}[H]
@@ -684,27 +721,26 @@ SpaceCoMP nodes exchange the following SpaceComp message types while a job runs.
 \code{AssignCollector} & Gives the collector its mapper address and partition identifier. \\
 \code{AssignMapper} & Gives the mapper its reducer address and expected collector count. \\
 \code{AssignReducer} & Gives the reducer the target ground-station address and expected mapper count. \\
+\code{MapperReady} & Confirms that one assigned Mapper is ready to receive input. \\
+\code{ReducerReady} & Confirms that the assigned Reducer is ready to receive input. \\
 \code{CollectData} & Carries collector output to a mapper. \\
 \code{MapData} & Carries mapper output to the reducer. \\
-\code{CollectDone} & Internal completion marker for the collector-to-mapper edge when sender and receiver are in the same node. \\
-\code{MapDone} & Internal completion marker for the mapper-to-reducer edge when sender and receiver are in the same node. \\
-\code{ResultDone} & Internal completion marker for result delivery when sender and receiver are in the same node. \\
 \code{JobResult} & Carries the final output produced by the reducer. \\
+\code{RoleFailure} & Reports that application code in an assigned role returned an error. \\
 \bottomrule
 \end{tabular}
 \endgroup
 \end{table}
 
-Data produced by Collect, Map, or Reduce is stream-oriented. When application
-code finishes writing data, the channel used for output signals end-of-stream.
-The receiver does not deliver that signal as ordinary application bytes.
-Instead, the SpaceCoMP runtime uses it to determine when no more input will
-arrive. A Mapper receives data from each assigned Collector until all their
-channels end. A Reducer begins after it is assigned and receives mapper data
-until all assigned Mapper channels end. When the sender and receiver are in the
-same node, the runtime uses the corresponding \code{CollectDone},
-\code{MapDone}, and \code{ResultDone} message type as the equivalent local
-completion marker.
+Data produced by Collect, Map, or Reduce is stream-oriented, so each method may
+send multiple messages. When application code finishes writing data, the
+channel used for output signals end-of-stream. The receiver does not deliver
+that signal as ordinary application bytes. Instead, SpaceCoMP uses it to
+determine when no more input will arrive. A Mapper receives data from each
+assigned Collector until all their channels end. A Reducer begins after it is
+assigned and receives mapper data until all assigned Mapper channels end.
+Ground receives \code{JobResult} messages until the Reducer's output channel
+ends.
 
 \subsection{Messages, Packets, and Frames}
 This section introduces the SpaceComp message, packet, and transfer-frame
@@ -718,10 +754,10 @@ occupy whole bytes on the wire.
 
 \subsubsection{SpaceComp Messages}
 
-SpaceComp nodes send SpaceComp messages to submit jobs, assign roles, exchange
-role data, mark completion, and return final results. The message type says how
-the payload should be interpreted, and the job identifier ties the message to
-one job.
+SpaceComp nodes send SpaceComp messages to submit jobs, assign roles, confirm
+readiness, exchange role data, report failures, and return final results. The
+message type says how the payload should be interpreted, and the job identifier
+ties the message to one job.
 
 \Needspace{7\baselineskip}
 \begin{table}[H]
@@ -785,7 +821,7 @@ An ISL routing header follows the cFE secondary header. It contains a
 two-byte target address identifying the satellite or ground station that should
 receive the packet.
 
-\Needspace{42\baselineskip}
+\Needspace{10\baselineskip}
 \subsubsection{SRSPP Header}
 
 An SRSPP (Simple Reliable Space Packet Protocol) header follows the ISL routing
@@ -797,7 +833,8 @@ allows the receiver to maintain a connection with that specific sender. The
 connection ID identifies one connection created by that sender. The protocol
 version identifies the SRSPP header format. The packet type identifies the type
 of packet: Data, ACK (acknowledgment), or End-of-stream. The fourth packet-type
-value is reserved. The spare bits are set to zero.
+value is reserved. The spare bits are set to zero. If the packet type is
+End-of-stream, no fields follow the SRSPP header.
 
 \Needspace{10\baselineskip}
 \begin{table}[H]
@@ -872,43 +909,57 @@ frames\footnote{\url{https://ccsds.org/Pubs/132x0b3.pdf}} for
 satellite-to-ground results, and CCSDS AOS (Advanced Orbiting Systems) transfer
 frames\footnote{\url{https://ccsds.org/Pubs/732x0b4.pdf}} for
 inter-satellite links. SDLS (Space Data Link Security) adds the security header
-and trailer shown in Table~\ref{tab:transfer-frame-format}. Frames do not need a
-packet-count field: the receiver reads the frame data field from left to right,
-using each Space Packet's length field to find the next packet.
+and trailer shown in Table~\ref{tab:transfer-frame-format}. SpaceCoMP places one
+or more complete Space Packets in each frame and does not split a packet between
+frames. Frames do not need a packet-count field: the receiver reads the frame
+data field from left to right, using each Space Packet's length field to find
+the next packet.
 
-\Needspace{14\baselineskip}
-\begin{table}[H]
-\centering
+\Needspace{18\baselineskip}
 \begingroup
-\renewcommand{\arraystretch}{0.88}
-\caption{Transfer-frame format used on one space link.}
-\label{tab:transfer-frame-format}
-\begin{tabular}{M{0.16\textwidth} M{0.22\textwidth} M{0.16\textwidth} M{0.32\textwidth}}
+\footnotesize
+\renewcommand{\arraystretch}{0.90}
+\begin{longtable}{M{0.10\textwidth} M{0.23\textwidth} M{0.13\textwidth} M{0.42\textwidth}}
+\caption{Transfer-frame fields used on SpaceCoMP links.}
+\label{tab:transfer-frame-format}\\
 \toprule
-\textbf{Frame layer} & \textbf{Field} & \textbf{Size} & \textbf{Meaning} \\
+\textbf{Frame} & \textbf{Field} & \textbf{Size} & \textbf{Meaning} \\
 \midrule
-\rowcolor{layeryellow}
-Transfer frame & Frame version & 2 bits & CCSDS transfer-frame version. \\
-\rowcolor{layeryellow}
-Transfer frame & Spacecraft identifier & TC, TM: 10 bits; AOS: 8 bits & Spacecraft named in the frame. \\
-\rowcolor{layeryellow}
-Transfer frame & Virtual channel identifier & TC, AOS: 6 bits; TM: 3 bits & Numbered traffic stream inside the link. \\
-\rowcolor{layeryellow}
-Transfer frame & Frame sequence & TC, TM: 8 bits; AOS: 24 bits & Sequence state for that virtual channel. \\
-\rowcolor{layeryellow}
-Transfer frame & Frame-specific header fields & Variable & TC frame length, TM data-field status, and AOS flags. \\
-\rowcolor{layerred}
-SDLS & Security header & Variable & Security association for frame processing. \\
-\rowcolor{layeryellow}
-Transfer frame & Data field & Variable & Space Packets in the frame. \\
-\rowcolor{layerred}
-SDLS & Security trailer & Variable & Authentication data for the frame. \\
-\rowcolor{layeryellow}
-Transfer frame & Optional trailer & Variable & Frame-type-specific link fields. \\
+\endhead
+\rowcolor{layeryellow} TC & Frame version & 2 bits & Identifies the TC frame format. \\
+\rowcolor{layeryellow} TC & Bypass flag & 1 bit & Selects sequence-controlled or bypass service. \\
+\rowcolor{layeryellow} TC & Control command flag & 1 bit & Distinguishes user data from control commands. \\
+\rowcolor{layeryellow} TC & Spare & 2 bits & Reserved; set to zero. \\
+\rowcolor{layeryellow} TC & Spacecraft identifier & 10 bits & Spacecraft that receives the frame. \\
+\rowcolor{layeryellow} TC & Virtual channel identifier & 6 bits & Virtual channel that receives the frame. \\
+\rowcolor{layeryellow} TC & Frame length & 10 bits & Total frame length minus one byte. \\
+\rowcolor{layeryellow} TC & Frame sequence number & 8 bits & Order within the sequence-controlled service. \\
+\midrule
+\rowcolor{layeryellow} TM & Frame version & 2 bits & Identifies the TM frame format. \\
+\rowcolor{layeryellow} TM & Spacecraft identifier & 10 bits & Spacecraft that sent the frame. \\
+\rowcolor{layeryellow} TM & Virtual channel identifier & 3 bits & Virtual channel that sent the frame. \\
+\rowcolor{layeryellow} TM & Operational control flag & 1 bit & Indicates whether an Operational Control Field is present. \\
+\rowcolor{layeryellow} TM & Master channel frame count & 8 bits & Order of frames in the master channel. \\
+\rowcolor{layeryellow} TM & Virtual channel frame count & 8 bits & Order of frames in the virtual channel. \\
+\rowcolor{layeryellow} TM & Data-field status & 16 bits & Describes packet placement in the data field. \\
+\midrule
+\rowcolor{layeryellow} AOS & Frame version & 2 bits & Identifies the AOS frame format. \\
+\rowcolor{layeryellow} AOS & Spacecraft identifier & 8 bits & Spacecraft associated with the frame. \\
+\rowcolor{layeryellow} AOS & Virtual channel identifier & 6 bits & Virtual channel associated with the frame. \\
+\rowcolor{layeryellow} AOS & Virtual channel frame count & 24 bits & Order of frames in the virtual channel. \\
+\rowcolor{layeryellow} AOS & Replay flag & 1 bit & Marks a replayed frame. \\
+\rowcolor{layeryellow} AOS & Frame-count usage flag & 1 bit & Indicates whether the frame-count cycle is used. \\
+\rowcolor{layeryellow} AOS & Spare & 2 bits & Reserved; set to zero. \\
+\rowcolor{layeryellow} AOS & Frame-count cycle & 4 bits & Extends the virtual-channel frame count. \\
+\rowcolor{layeryellow} AOS & Header error control & 16 bits & Optional error detection for the primary header. \\
+\midrule
+\rowcolor{layerred} All & Security header & Variable & Selects the security association for frame protection. \\
+\rowcolor{layeryellow} All & Data field & Variable & Space Packets carried in the frame. \\
+\rowcolor{layerred} All & Security trailer & Variable & Authentication data for the frame. \\
+\rowcolor{layeryellow} All & Frame error control & 16 bits & Optional error detection for the complete frame. \\
 \bottomrule
-\end{tabular}
+\end{longtable}
 \endgroup
-\end{table}
 
 \subsection{SpaceCoMP Channels}
 
@@ -975,7 +1026,10 @@ one slot for each packet that has been sent but not yet acknowledged. Each
 packet in the window is identified by its sequence number. SRSPP reuses
 the 14-bit Sequence Count field in the Space Packet header for this number.
 Data and End-of-stream packets use this field as their position within the
-connection.
+connection. The first packet uses sequence count zero, and later packets advance
+the count modulo 16384. A window may contain at most 8192 sequence counts, so a
+receiver can distinguish a later count from one that belongs to the preceding
+cycle.
 The example uses a window size of four packets. Packets 0--2 have already been
 acknowledged and removed from the window. Packet 3 is the first unacknowledged
 packet, so the window starts there. Packets 3--6 occupy the four available
@@ -1028,6 +1082,13 @@ number with a selective bitmap. In the example, the receiver has packets 0, 1,
 and 2 in order, so the cumulative ACK is 2. The bitmap starts at packet 3. Bits
 set to one show packets already received beyond the gap: packets 5 and 7 have
 arrived, while packets 3, 4, and 6 are still missing.
+
+The cumulative ACK occupies 16 bits, with its two highest bits set to zero.
+Bit zero of the selective bitmap represents the sequence count immediately
+after the cumulative ACK, and bit 15 represents the sixteenth following count.
+These positions wrap from sequence count 16383 to zero. The bitmap in
+Figure~\ref{fig:srspp-ack} is drawn from bit zero on the left to bit 15 on the
+right. Before packet zero arrives, the cumulative ACK is 16383.
 
 \Needspace{11\baselineskip}
 \begin{figure}[H]
@@ -1099,7 +1160,7 @@ retransmits only packet 1. After packet 1 arrives, the receiver has packets 0,
 \draw[lost] (0,-2.0) -- node[above,label] {DATA seq=1} (3.8,-2.0);
 \node[note, anchor=west] at (4.0,-2.0) {lost};
 \draw[msg] (0,-2.6) -- node[above,label] {DATA seq=2} (7,-2.6);
-\draw[msg] (7,-3.2) -- node[above,label] {ACK cumulative=0, bitmap=01} (0,-3.2);
+\draw[msg] (7,-3.2) -- node[above,label] {ACK cumulative=0, bitmap bits 0--1: 0,1} (0,-3.2);
 \node[note] at (0,-4.0) {timeout for seq=1};
 \draw[msg] (0,-4.8) -- node[above,label] {DATA seq=1} (7,-4.8);
 \draw[msg] (7,-5.4) -- node[above,label] {ACK cumulative=2, bitmap=0} (0,-5.4);
@@ -1195,6 +1256,20 @@ storage for out-of-order payloads must therefore hold at least \((W - 1)P\)
 bytes. This guarantees that every acknowledged payload remains available for
 reassembly.
 
+\subsubsection{Connection Completion}
+
+An End-of-stream packet takes the next sequence count in its connection and is
+retransmitted until it is acknowledged. The receiver processes it only after
+every preceding packet has been received. It then reports that no more messages
+will arrive on the connection while continuing to acknowledge duplicate
+End-of-stream packets.
+
+A connection is identified by the sender's source address and connection ID.
+The sender may reuse an ID only after the End-of-stream acknowledgment has
+arrived and the configured reuse delay has elapsed. That delay must be at least
+the maximum time an old packet may remain in transit, preventing a late packet
+from being accepted as part of a new connection.
+
 \subsubsection{Configuration}
 
 Table~\ref{tab:srspp-config} lists the settings for SRSPP senders and receivers.
@@ -1202,40 +1277,45 @@ By default, SRSPP continues retransmitting an unacknowledged packet until it is
 acknowledged. Values without a protocol-wide default are selected by the
 mission.
 
-\begin{table}[H]
-\centering
 \begingroup
 \small
 \renewcommand{\arraystretch}{0.92}
+\begin{longtable}{M{0.11\textwidth} M{0.20\textwidth} M{0.17\textwidth} M{0.38\textwidth}}
 \caption{SRSPP sender and receiver configuration.}
-\label{tab:srspp-config}
-\begin{tabular}{M{0.11\textwidth} M{0.20\textwidth} M{0.17\textwidth} M{0.38\textwidth}}
+\label{tab:srspp-config}\\
 \toprule
 \textbf{Side} & \textbf{Setting} & \textbf{Default} & \textbf{Meaning} \\
 \midrule
+\endfirsthead
+\toprule
+\textbf{Side} & \textbf{Setting} & \textbf{Default} & \textbf{Meaning} \\
+\midrule
+\endhead
 Both & Window size & 8 packets & Maximum number of packets in flight on one connection. \\
 Both & Maximum packet size & 512 bytes & Maximum size of one Space Packet, including its headers. \\
 Sender & Source address & Mission-defined & Address written into outgoing SRSPP packets. \\
 Sender & APID & Mission-defined & Space Packet APID used for outgoing SRSPP packets. \\
-Sender & cFE function code & 0 & cFE command code used for outgoing SRSPP packets. \\
+Sender & Function code & 0 & Function code in outgoing Space Packet secondary headers. \\
+Sender & Message buffer & 4096 bytes & Storage retained for data awaiting acknowledgment. \\
 Sender & Retransmission timeout & Mission-defined & Time to wait before retransmitting an unacknowledged packet. \\
 Sender & Maximum retransmits & Unlimited & Optional limit on retransmissions after the initial transmission. \\
+Sender & Connection reuse delay & Mission-defined & Minimum delay before reusing a connection ID. \\
 Receiver & Local address & Mission-defined & Address that identifies the receiving satellite or ground station. \\
 Receiver & APID & Mission-defined & Space Packet APID accepted by the receiver. \\
-Receiver & cFE function code & 0 & cFE command code used for outgoing acknowledgments. \\
+Receiver & Function code & 0 & Function code in outgoing acknowledgment packet secondary headers. \\
 Receiver & Reassembler & Packed & Mechanism used to store and reassemble out-of-order packets. \\
 Receiver & Reassembly capacity & 8192 bytes & Maximum size of one reassembled message. \\
+Receiver & Out-of-order storage & 4096 bytes & Temporary storage for packets received before a gap. \\
 Receiver & Immediate acknowledgments & Enabled & Whether the receiver sends an acknowledgment as soon as it receives a packet. \\
-Receiver & Acknowledgment delay & 100 ticks & Time to wait before sending a delayed acknowledgment. \\
+Receiver & Acknowledgment delay & 100 ms & Time to wait before sending a delayed acknowledgment. \\
 Receiver & Progress timeout & Disabled & Optional time to wait before skipping a missing packet. \\
 \bottomrule
-\end{tabular}
+\end{longtable}
 \endgroup
-\end{table}
 
 The source and local addresses identify the two participants in a connection.
 The APID identifies the application endpoint that receives SRSPP packets, while
-the cFE function code identifies the command used for data and acknowledgment
+the function code identifies the command used for data and acknowledgment
 packets. Window size and maximum packet size bound the data that may be in
 flight, while the retransmission timeout determines how long the sender waits
 before trying again. Maximum retransmits may impose a finite delivery limit;
@@ -1244,7 +1324,8 @@ unavailable for an extended period.
 
 The selected reassembler determines how out-of-order packets are stored, as
 described above. Reassembly capacity limits the size of a completed message,
-regardless of how many Space Packets carry it. Immediate acknowledgments are
+regardless of how many Space Packets carry it. Out-of-order storage must satisfy
+the bound derived in the Reassembly subsection. Immediate acknowledgments are
 enabled by default. When they are disabled, the acknowledgment delay determines
 how long the receiver waits so that one acknowledgment can cover several
 packets. Progress timeout is disabled by default because skipping a missing
@@ -1309,7 +1390,8 @@ frame data is encrypted on the link. SDLS inserts a security header after the
 CCSDS transfer-frame header and a security trailer before the frame trailer.
 The security header contains the Security Parameter Index, which selects the
 SA (Security Association) used to process the frame. SpaceCoMP uses AES-GCM for
-SDLS authenticated encryption. SDLS frame processing rules are specified by
+authenticated encryption. AES-GCM is the Advanced Encryption Standard in
+Galois/Counter Mode. SDLS frame processing rules are specified by
 CCSDS 355.0-B-2, \emph{Space Data Link Security
 Protocol}.\footnote{\url{https://ccsds.org/Pubs/355x0b2.pdf}}
 
@@ -1321,11 +1403,12 @@ is scoped to the SDLS state for one virtual channel on one space link. For that
 virtual channel, the sender and receiver must end up with matching symmetric
 key material and compatible SA state.
 
-Keys may originate on the ground. One practical option is CFDP from ground to a
-reachable satellite. CFDP file delivery is point-to-point: intermediate
-satellites do not receive the key-management file. SpaceCoMP assumes that, after
-delivery, another satellite app or the SDLS integration verifies the file,
-imports key material, and activates the key and SA state.
+Keys may originate on the ground. One practical option is a direct CFDP
+transfer from a ground station to a satellite in contact with that station.
+The transfer terminates at that satellite; updating another satellite requires
+a separate direct transfer during one of its ground contacts. After delivery,
+another satellite app or the SDLS integration verifies the file, imports the
+key material, and activates the key and SA state.
 CCSDS 355.1-B-1, \emph{Space Data Link Security Protocol--Extended
 Procedures}, specifies these procedures.\footnote{\url{https://ccsds.org/Pubs/355x1b1.pdf}}
 
@@ -1452,14 +1535,18 @@ reserves a 4096-byte buffer from the \code{BufferPool} for each connection.
 \end{enumerate}
 
 \subsubsection{Flight Apps}
-Each satellite in a SpaceCoMP mission runs these flight apps:
+Each satellite in a SpaceCoMP mission runs a router app and one
+mission-specific SpaceCoMP app:
 
 \begin{enumerate}
-\item \githubdir{apps/router/} -- shared between missions. It routes packets over
-the ISL routing mesh and the ground link. The router uses a routing table that
-is implemented as a cFE table, a configuration file loaded separately from the
-app binary. cFE Table Services lets the router replace the routing table while
-the app is running.
+\item Router app -- shared between missions. It routes packets over the ISL
+routing mesh and the ground link. Local simulation uses
+\githubdir{apps/router_udp/}, which sends Space Packets directly over UDP.
+A deployed router app can pass packets through the data-link and coding layers
+described in Section~\ref{sec:protocols} before they reach the mission hardware.
+The router uses a routing table that is implemented as a cFE table, a
+configuration file loaded separately from the app binary. cFE Table Services
+lets the router replace the routing table while the app is running.
 \item Mission-specific SpaceCoMP app -- contains the SpaceCoMP application logic
 for the mission. A WordCount demo can be viewed in
 \githubdir{apps/spacecomp_wordcount/}.
@@ -1557,7 +1644,7 @@ Space Packet Protocol & \githubdir{crates/leodos-protocols/src/datalink/spp/} \\
 Satellite and ground addresses & \githubfile{crates/leodos-protocols/src/network/isl/address.rs} \\
 ISL torus topology & \githubfile{crates/leodos-protocols/src/network/isl/torus.rs} \\
 Routing algorithm & \githubdir{crates/leodos-protocols/src/network/isl/routing/} \\
-Router cFS app & \githubdir{apps/router/} \\
+UDP router cFS app & \githubdir{apps/router_udp/} \\
 WordCount SpaceCoMP app & \githubdir{apps/spacecomp_wordcount/} \\
 Ground WordCount client & \githubdir{tools/leodos-ground/} \\
 SRSPP transport & \githubdir{crates/leodos-protocols/src/transport/srspp/} \\
@@ -1584,7 +1671,7 @@ app shared libraries into \pathcode{build/exe/cpu1/}.
 Rust flight apps are integrated into the CMake build through
 \githubfile{apps/cargo_rust_app.cmake}. Each Rust app has a
 \pathcode{CMakeLists.txt} file that registers it as a cFE app.\footnote{For
-example, \githubfile{apps/router/CMakeLists.txt} and
+example, \githubfile{apps/router_udp/CMakeLists.txt} and
 \githubfile{apps/spacecomp_wordcount/CMakeLists.txt}.} During the build,
 CMake runs \code{cargo build --release} once for the registered Rust app
 packages. After installation, cFE starts from \pathcode{build/exe/cpu1/} and
@@ -1643,13 +1730,11 @@ for its neighbouring satellites and for the ground link. Because every
 satellite is a separate cFS process, packets must leave one process and enter
 another instead of moving through shared memory.
 
-One UDP datagram replaces one transfer frame on each simulated link.
-Transfer-frame construction, SDLS, coding, and physical transmission are
-therefore not simulated. Packets still pass through ISL routing and SRSPP. ISL
+Each Space Packet sent over a simulated link is carried in one UDP datagram.
+The simulation therefore omits transfer-frame construction, SDLS, coding, and
+physical transmission. Packets still pass through ISL routing and SRSPP. ISL
 addresses still identify destinations, routing still selects each next hop,
-and SRSPP still provides reliable delivery and stream completion. This keeps
-addressing, routing, and transport behavior visible without changing the
-SpaceCoMP application logic.
+and SRSPP still provides reliable delivery and connection completion.
 
 \subsection{End-to-End Demo}
 
@@ -1682,7 +1767,7 @@ builds cFS, installs the apps, and runs the demo.
 \item \githubfile{tools/spacecomp/wordcount_smoke.sh} -- creates the local 3x3
 constellation, writes the per-satellite cFE startup file, starts one cFS
 process per satellite, and invokes the ground tool.
-\item \githubfile{apps/router/fsw/src/lib.rs} -- sets up the UDP-backed ISL and
+\item \githubfile{apps/router_udp/fsw/src/lib.rs} -- sets up the UDP-backed ISL and
 ground links used by each router app.
 \item \githubfile{apps/spacecomp_wordcount/fsw/src/lib.rs} -- contains the
 WordCount Collect, Map, and Reduce logic used by the demo.
@@ -1797,10 +1882,9 @@ flight-ready. Reaching that level is left for future work.
 
 \section{Limitations and Future Work}
 
-The model described in this document covers one SpaceCoMP job over one AOI,
-planned and executed as a bounded computation. Future work includes extensions
-to the programming model and additional implementation work needed before flight
-readiness.
+SpaceCoMP plans each job independently over one AOI and executes it as a bounded
+computation. Future work includes extensions to the programming model and
+additional implementation work needed before flight readiness.
 
 \subsection{SpaceCoMP Over Time}
 
@@ -1816,12 +1900,13 @@ as something goes wrong.
 
 \subsection{SpaceCoMP Over Space}
 
-A SpaceCoMP job currently describes a computation over one AOI. Future work
-should support queries over multiple AOIs and multiple jobs that are active in
-the constellation at the same time. This changes the planning problem: two jobs
-may need the same satellite, link, or ground contact at the same time, so
-SpaceCoMP must move from \emph{assigning} resources for one job to \emph{scheduling} shared
-resources across many jobs.
+A SpaceCoMP job currently describes a computation over one AOI. Several
+independently planned jobs may run at the same time when their resource use
+does not conflict, but SpaceCoMP does not coordinate access to shared
+resources. Future work should support queries over multiple AOIs and schedule
+jobs that need the same satellite, link, or ground contact at the same time.
+This changes the planning problem from \emph{assigning} resources for one job
+to \emph{scheduling} shared resources across many jobs.
 
 \subsection{Fatal Satellite Failures}
 \label{sec:fatal-satellite-failures}
@@ -1882,8 +1967,173 @@ in flight, but it does not adapt that window to shared-link load. Future work
 should add congestion control so SRSPP can adjust sending behavior when several
 jobs or senders compete for the same ISL or ground link.
 
+\subsection{Communication Stack Simulation}
+
+Local simulation currently carries each Space Packet directly in a UDP
+datagram. Future work should add transfer frames, SDLS, coding, and simulated
+communication hardware so the complete communication stack can be tested
+together.
+
 \clearpage
 \appendix
+\section{SpaceComp Message Layouts}
+\label{sec:spacecomp-message-layouts}
+
+This appendix defines the byte layout of each SpaceComp message. Every
+multi-byte integer is written with its most significant byte first, also known
+as network byte order. Floating-point values use the binary32 format defined by
+IEEE (Institute of Electrical and Electronics Engineers) 754, with their bit
+patterns written in the same byte order. The payload length is determined by
+the length of the complete message.
+
+\subsection{Common Header and Message Types}
+
+Every SpaceComp message begins with the four-byte header defined in
+Table~\ref{tab:spacecomp-message-format}. The message type uses the values in
+Table~\ref{tab:spacecomp-message-codes}. A job identifier must be unique among
+jobs that are active in the constellation. It may be reused after the previous
+job has completed.
+
+\begingroup
+\small
+\renewcommand{\arraystretch}{0.95}
+\begin{longtable}{M{0.25\textwidth} M{0.14\textwidth} M{0.51\textwidth}}
+\caption{SpaceComp message type values and payloads.}
+\label{tab:spacecomp-message-codes}\\
+\toprule
+\textbf{Message type} & \textbf{Value} & \textbf{Payload} \\
+\midrule
+\endhead
+\code{SubmitJob} & \code{0x00} & Job fields in Table~\ref{tab:submit-job-layout}. \\
+\code{AssignCollector} & \code{0x01} & Mapper address, assignment identifier, and partition identifier. \\
+\code{AssignMapper} & \code{0x02} & Reducer address, assignment identifier, and expected Collector count. \\
+\code{AssignReducer} & \code{0x03} & Ground-station address, assignment identifier, and expected Mapper count. \\
+\code{MapperReady} & \code{0x04} & Assignment identifier. \\
+\code{ReducerReady} & \code{0x05} & Assignment identifier. \\
+\code{CollectData} & \code{0x10} & Application-defined Collector output. \\
+\code{MapData} & \code{0x11} & Application-defined Mapper output. \\
+\code{RoleFailure} & \code{0x20} & Failure fields in Table~\ref{tab:role-failure-layout}. \\
+\code{JobResult} & \code{0x30} & Application-defined result. \\
+\bottomrule
+\end{longtable}
+\endgroup
+
+The assignment payloads have the following fixed layouts:
+
+\begingroup
+\footnotesize
+\renewcommand{\arraystretch}{0.90}
+\begin{longtable}{M{0.23\textwidth} M{0.25\textwidth} M{0.12\textwidth} M{0.29\textwidth}}
+\caption{SpaceComp assignment and readiness payloads.}
+\label{tab:spacecomp-assignment-layouts}\\
+\toprule
+\textbf{Message type} & \textbf{Field} & \textbf{Size} & \textbf{Meaning} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Message type} & \textbf{Field} & \textbf{Size} & \textbf{Meaning} \\
+\midrule
+\endhead
+\code{AssignCollector} & Mapper address & 16 bits & Mapper that receives the Collector output. \\
+ & Assignment identifier & 8 bits & Collector assignment within the job. \\
+ & Partition identifier & 8 bits & AOI partition assigned to the Collector. \\
+\midrule
+\code{AssignMapper} & Reducer address & 16 bits & Reducer that receives the Mapper output. \\
+ & Assignment identifier & 8 bits & Mapper assignment within the job. \\
+ & Collector count & 8 bits & Collector channels expected by the Mapper. \\
+\midrule
+\code{AssignReducer} & Ground-station address & 16 bits & Ground station that receives the result. \\
+ & Assignment identifier & 8 bits & Reducer assignment within the job. \\
+ & Mapper count & 8 bits & Mapper channels expected by the Reducer. \\
+\midrule
+\code{MapperReady}, \code{ReducerReady} & Assignment identifier & 8 bits & Assignment that is ready to receive input. \\
+\bottomrule
+\end{longtable}
+\endgroup
+
+Role values are \code{0x00} for Collector, \code{0x01} for Mapper, and
+\code{0x02} for Reducer. \code{RoleFailure} may use any of the three. The
+coordinator assigns an eight-bit identifier to each role assignment within a
+job.
+
+\subsection{Job Payload}
+
+\begin{table}[H]
+\centering
+\begingroup
+\small
+\renewcommand{\arraystretch}{0.95}
+\caption{\code{SubmitJob} payload.}
+\label{tab:submit-job-layout}
+\begin{tabular}{M{0.31\textwidth} M{0.13\textwidth} M{0.45\textwidth}}
+\toprule
+\textbf{Field} & \textbf{Size} & \textbf{Meaning} \\
+\midrule
+Upper-left latitude & 32 bits & Latitude of the upper-left AOI corner. \\
+Upper-left longitude & 32 bits & Longitude of the upper-left AOI corner. \\
+Lower-right latitude & 32 bits & Latitude of the lower-right AOI corner. \\
+Lower-right longitude & 32 bits & Longitude of the lower-right AOI corner. \\
+Input data volume & 64 bits & Expected bytes produced by each Collector. \\
+Map processing factor & 32 bits & Relative processing cost for Map. \\
+Reduce processing factor & 32 bits & Relative processing cost for Reduce. \\
+Map reduction factor & 32 bits & Estimated input-to-output size ratio for Map. \\
+Reduce reduction factor & 32 bits & Estimated input-to-output size ratio for Reduce. \\
+Flags & 8 bits & Planning choices in Table~\ref{tab:job-flag-layout}. \\
+\bottomrule
+\end{tabular}
+\endgroup
+\end{table}
+
+\begin{table}[H]
+\centering
+\begingroup
+\small
+\renewcommand{\arraystretch}{0.95}
+\caption{Flags in the \code{SubmitJob} payload.}
+\label{tab:job-flag-layout}
+\begin{tabular}{M{0.27\textwidth} M{0.13\textwidth} M{0.49\textwidth}}
+\toprule
+\textbf{Field} & \textbf{Size} & \textbf{Meaning} \\
+\midrule
+Ascending only & 1 bit & Restricts planning to the ascending part of the constellation. \\
+Assignment solver & 2 bits & \code{0} for Hungarian; \code{1} for Jonker--Volgenant. \\
+Reducer placement & 2 bits & \code{0} for center of AOI; \code{1} for line of sight to ground. \\
+Spare & 3 bits & Reserved; set to zero. \\
+\bottomrule
+\end{tabular}
+\endgroup
+\end{table}
+
+\subsection{Failure Payload}
+
+\begin{table}[H]
+\centering
+\begingroup
+\small
+\renewcommand{\arraystretch}{0.95}
+\caption{\code{RoleFailure} payload.}
+\label{tab:role-failure-layout}
+\begin{tabular}{M{0.28\textwidth} M{0.13\textwidth} M{0.48\textwidth}}
+\toprule
+\textbf{Field} & \textbf{Size} & \textbf{Meaning} \\
+\midrule
+Role & 8 bits & Collector, Mapper, or Reducer. \\
+Assignment identifier & 8 bits & Assignment in which the error occurred. \\
+Error code & 16 bits & Error code defined by the mission application. \\
+Details & Variable & Optional application-defined diagnostic data. \\
+\bottomrule
+\end{tabular}
+\endgroup
+\end{table}
+
+\subsection{Address Encoding}
+
+Every SpaceComp assignment address occupies two bytes. A zero in the first byte
+denotes a ground station, and the second byte is its station identifier. For a
+satellite, the first byte is its zero-based orbital-plane index plus one, and
+the second byte is its zero-based index within that plane.
+
+\clearpage
 \section{Glossary}
 
 \begingroup
@@ -1909,6 +2159,7 @@ CFDP & CCSDS File Delivery Protocol \\
 CLTU & Command Link Transmission Unit \\
 FFI & Foreign function interface \\
 ISL & Inter-satellite link \\
+IEEE & Institute of Electrical and Electronics Engineers \\
 LEO & Low Earth orbit \\
 LOS & Line of sight \\
 NOS3 & NASA Operational Simulator for Small Satellites \\
