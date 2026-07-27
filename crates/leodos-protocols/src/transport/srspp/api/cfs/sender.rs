@@ -49,6 +49,7 @@ pub(super) struct DtnContext<S, R> {
 pub(super) async fn transmit<'pool, E, P, Rto, C, const WIN: usize, const MTU: usize>(
     sender: &SyncRefCell<SenderState<'pool, E, P, WIN, MTU>>,
     tx_buffer: &mut [u8],
+    connection_id: u8,
     rto_policy: &Rto,
     clock: &C,
     link: &mut impl NetworkWrite<Error = E>,
@@ -76,19 +77,19 @@ where
                             SrsppEosPacket::builder()
                                 .buffer(tx_buffer)
                                 .source_address(cfg_clone.source_address)
+                                .connection_id(connection_id)
                                 .target(info.target)
                                 .apid(cfg_clone.apid)
                                 .function_code(cfg_clone.function_code)
                                 .sequence_count(seq)
                                 .build()
                                 .map_err(TransportError::Packet)?;
-                            Ok::<_, TransportError<E>>(Some(
-                                core::mem::size_of::<SrsppEosPacket>(),
-                            ))
+                            Ok::<_, TransportError<E>>(Some(core::mem::size_of::<SrsppEosPacket>()))
                         } else {
                             let pkt = SrsppDataPacket::builder()
                                 .buffer(tx_buffer)
                                 .source_address(cfg_clone.source_address)
+                                .connection_id(connection_id)
                                 .target(info.target)
                                 .apid(cfg_clone.apid)
                                 .function_code(cfg_clone.function_code)
@@ -169,6 +170,7 @@ where
 pub(super) async fn handle_timeouts<'pool, E, P, Rto, C, const WIN: usize, const MTU: usize>(
     sender: &SyncRefCell<SenderState<'pool, E, P, WIN, MTU>>,
     tx_buffer: &mut [u8],
+    connection_id: u8,
     rto_policy: &Rto,
     clock: &C,
     link: &mut impl NetworkWrite<Error = E>,
@@ -191,7 +193,7 @@ where
             )
         })?;
 
-        transmit(sender, tx_buffer, rto_policy, clock, link).await?;
+        transmit(sender, tx_buffer, connection_id, rto_policy, clock, link).await?;
     }
 
     Ok(())
@@ -209,21 +211,12 @@ where
 
 /// Pulls deferred messages out of the DTN store for any reachable
 /// target and feeds them into the sender state machine.
-pub(super) async fn drain_stored<
-    'pool,
-    E,
-    P,
-    S,
-    R,
-    Rto,
-    C,
-    const WIN: usize,
-    const MTU: usize,
->(
+pub(super) async fn drain_stored<'pool, E, P, S, R, Rto, C, const WIN: usize, const MTU: usize>(
     sender: &SyncRefCell<SenderState<'pool, E, P, WIN, MTU>>,
     dtn: &SyncRefCell<DtnContext<S, R>>,
     tx_buffer: &mut [u8],
     origin: Address,
+    connection_id: u8,
     rto_policy: &Rto,
     clock: &C,
     link: &mut impl NetworkWrite<Error = E>,
@@ -278,7 +271,7 @@ where
             })?;
         }
 
-        transmit(sender, tx_buffer, rto_policy, clock, link).await?;
+        transmit(sender, tx_buffer, connection_id, rto_policy, clock, link).await?;
     }
 
     Ok(())

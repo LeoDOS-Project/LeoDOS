@@ -65,7 +65,6 @@ pub async fn send_message<
     }
 
     let mut tx = endpoint.sender(target).map_err(|e| match e {
-        EndpointError::TargetBound(_) => SpaceCompError::Plan("target sender already bound"),
         EndpointError::NoTxSlots => SpaceCompError::Plan("endpoint sender allocation failed"),
         _ => SpaceCompError::Plan("endpoint sender setup failed"),
     })?;

@@ -55,17 +55,17 @@ impl TryFrom<u8> for SrsppType {
 ///
 /// Byte layout (4 bytes):
 ///   - source_address: 2 bytes (RawAddress)
+///   - connection_id:  1 byte
 ///   - version_type:   1 byte  (version[7:6] | type[5:4] | spare[3:0])
-///   - reserved:       1 byte  (set to zero)
 #[repr(C, packed)]
 #[derive(FromBytes, IntoBytes, KnownLayout, Unaligned, Immutable, Copy, Clone, Debug)]
 pub(crate) struct SrsppHeader {
     /// Source address of the sender.
     source_address: RawAddress,
+    /// Identifies one connection created by the sender.
+    connection_id: u8,
     /// Packed version (2 bits), type (2 bits), spare (4 bits).
     version_type: u8,
-    /// Reserved for future SRSPP packet flags. Set to zero.
-    reserved: u8,
 }
 
 #[rustfmt::skip]
@@ -93,15 +93,24 @@ impl SrsppHeader {
         self.source_address.parse()
     }
 
+    /// Returns the connection identifier.
+    pub(crate) fn connection_id(&self) -> u8 {
+        self.connection_id
+    }
+
     /// Sets the source address field.
     pub(crate) fn set_source_address(&mut self, address: Address) {
         self.source_address = RawAddress::from(address);
     }
 
+    /// Sets the connection identifier.
+    pub(crate) fn set_connection_id(&mut self, connection_id: u8) {
+        self.connection_id = connection_id;
+    }
+
     /// Sets the version and packet type fields.
     pub(crate) fn set_srspp_type(&mut self, srspp_type: SrsppType) {
         self.version_type = 0;
-        self.reserved = 0;
         set_bits_u8(&mut self.version_type, bitmask::VERSION_MASK, SRSPP_VERSION);
         set_bits_u8(&mut self.version_type, bitmask::TYPE_MASK, srspp_type as u8);
     }
@@ -176,6 +185,11 @@ impl SrsppPacket {
     /// Returns the source address from the SRSPP header.
     pub fn source_address(&self) -> Address {
         self.srspp_header.source_address()
+    }
+
+    /// Returns the connection identifier from the SRSPP header.
+    pub fn connection_id(&self) -> u8 {
+        self.srspp_header.connection_id()
     }
 }
 
@@ -370,6 +384,7 @@ impl SrsppDataPacket {
     pub fn new<'a>(
         buffer: &'a mut [u8],
         source_address: Address,
+        connection_id: u8,
         target: Address,
         apid: Apid,
         function_code: u8,
@@ -407,6 +422,7 @@ impl SrsppDataPacket {
         packet.isl_header.set_target(target);
 
         packet.srspp_header.set_source_address(source_address);
+        packet.srspp_header.set_connection_id(connection_id);
         packet.srspp_header.set_srspp_type(SrsppType::Data);
 
         packet.set_cfe_checksum();
@@ -422,6 +438,7 @@ impl SrsppAckPacket {
     pub fn new<'a>(
         buffer: &'a mut [u8],
         source_address: Address,
+        connection_id: u8,
         target: Address,
         apid: Apid,
         function_code: u8,
@@ -458,6 +475,7 @@ impl SrsppAckPacket {
         packet.isl_header.set_target(target);
 
         packet.srspp_header.set_source_address(source_address);
+        packet.srspp_header.set_connection_id(connection_id);
         packet.srspp_header.set_srspp_type(SrsppType::Ack);
 
         packet.ack_payload = AckPayload::new(cumulative_ack.value(), selective_bitmap);
@@ -477,6 +495,7 @@ impl SrsppEosPacket {
     pub(crate) fn new<'a>(
         buffer: &'a mut [u8],
         source_address: Address,
+        connection_id: u8,
         target: Address,
         apid: Apid,
         function_code: u8,
@@ -510,6 +529,7 @@ impl SrsppEosPacket {
         packet.isl_header.set_target(target);
 
         packet.srspp_header.set_source_address(source_address);
+        packet.srspp_header.set_connection_id(connection_id);
         packet.srspp_header.set_srspp_type(SrsppType::Eos);
 
         packet.set_cfe_checksum();
@@ -531,13 +551,14 @@ mod tests {
     }
 
     #[test]
-    fn test_srspp_header_size_and_reserved_byte() {
+    fn test_srspp_header_size_and_connection_id() {
         let mut buffer = [0xffu8; 64];
         let apid = Apid::new(0x42).unwrap();
 
         let packet = SrsppDataPacket::builder()
             .buffer(&mut buffer)
             .source_address(source_address())
+            .connection_id(7)
             .target(target_address())
             .apid(apid)
             .function_code(0x10)
@@ -549,7 +570,7 @@ mod tests {
 
         assert_eq!(core::mem::size_of::<SrsppHeader>(), 4);
         assert_eq!(SrsppDataPacket::HEADER_SIZE, 14);
-        assert_eq!(packet.srspp_header.reserved, 0);
+        assert_eq!(packet.srspp_header.connection_id(), 7);
     }
 
     #[test]
@@ -561,6 +582,7 @@ mod tests {
         let packet = SrsppDataPacket::builder()
             .buffer(&mut buffer)
             .source_address(source_address())
+            .connection_id(7)
             .target(target_address())
             .apid(apid)
             .function_code(0x10)
@@ -589,6 +611,7 @@ mod tests {
         assert_eq!(parsed.isl_header.target(), target_address());
         assert_eq!(parsed.secondary.function_code(), 0x10);
         assert_eq!(parsed.srspp_header.source_address(), source_address());
+        assert_eq!(parsed.srspp_header.connection_id(), 7);
         assert_eq!(&parsed.payload, payload_data);
         assert!(parsed.validate_cfe_checksum());
     }
@@ -601,6 +624,7 @@ mod tests {
         let packet = SrsppAckPacket::builder()
             .buffer(&mut buffer)
             .source_address(source_address())
+            .connection_id(9)
             .target(target_address())
             .apid(apid)
             .function_code(0x10)
@@ -619,6 +643,7 @@ mod tests {
         assert_eq!(parsed.primary.apid(), apid);
         assert_eq!(parsed.isl_header.target(), target_address());
         assert_eq!(parsed.srspp_header.source_address(), source_address());
+        assert_eq!(parsed.srspp_header.connection_id(), 9);
         assert_eq!(parsed.ack_payload.cumulative_ack().value(), 15);
         assert_eq!(parsed.ack_payload.selective_ack_bitmap(), 0b1100);
         assert!(parsed.validate_cfe_checksum());
@@ -632,6 +657,7 @@ mod tests {
         SrsppDataPacket::builder()
             .buffer(&mut buffer)
             .source_address(source_address())
+            .connection_id(0)
             .target(target_address())
             .apid(apid)
             .function_code(0)
@@ -649,6 +675,7 @@ mod tests {
         SrsppAckPacket::builder()
             .buffer(&mut buffer)
             .source_address(source_address())
+            .connection_id(0)
             .target(target_address())
             .apid(apid)
             .function_code(0)

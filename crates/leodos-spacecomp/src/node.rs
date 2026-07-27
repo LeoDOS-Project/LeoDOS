@@ -105,6 +105,7 @@ struct RoleCompletion {
 #[derive(Clone, Copy)]
 struct StreamContext {
     source: Address,
+    connection_id: u8,
     job_id: u16,
     data_type: SpaceCompMessageType,
 }
@@ -282,12 +283,12 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                 )
                 .await;
 
-                let (source, len, from_local) = match event {
+                let (source, connection_id, len, from_local) = match event {
                     Either::Left(message) => {
                         let data = message.as_slice();
                         let len = data.len();
                         recv_buf[..len].copy_from_slice(data);
-                        (message.source, len, true)
+                        (message.source, None, len, true)
                     }
                     Either::Right(Either::Left(task_result)) => {
                         if let Err(error) = task_result {
@@ -330,18 +331,21 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                         continue;
                     }
                     Either::Right(Either::Right(network_result)) => {
-                        let (source, kind) = match network_result {
+                        let (connection, kind) = match network_result {
                             Ok(event) => event,
                             Err(error) => {
                                 log!("SpaceCoMP listener: {}", error)?;
                                 break;
                             }
                         };
+                        let source = connection.sender();
                         let len = match kind {
                             RecvKind::Data(n) => n,
                             RecvKind::Eos => {
-                                let Some(index) =
-                                    streams.iter().position(|stream| stream.source == source)
+                                let Some(index) = streams.iter().position(|stream| {
+                                    stream.source == source
+                                        && stream.connection_id == connection.id()
+                                })
                                 else {
                                     continue;
                                 };
@@ -357,7 +361,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 continue;
                             }
                         };
-                        (source, len, false)
+                        (source, Some(connection.id()), len, false)
                     }
                 };
 
@@ -377,12 +381,18 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                             | SpaceCompMessageType::JobResult
                     )
                 {
-                    if let Some(ctx) = streams.iter_mut().find(|s| s.source == source) {
+                    let Some(connection_id) = connection_id else {
+                        continue;
+                    };
+                    if let Some(ctx) = streams.iter_mut().find(|s| {
+                        s.source == source && s.connection_id == connection_id
+                    }) {
                         ctx.job_id = job_id;
                         ctx.data_type = message_type;
                     } else {
                         let _ = streams.push(StreamContext {
                             source,
+                            connection_id,
                             job_id,
                             data_type: message_type,
                         });
@@ -753,10 +763,13 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                             }
                         };
                         if !from_local {
-                            if let Some(index) =
-                                streams.iter().position(|stream| stream.source == source)
-                            {
-                                streams.swap_remove(index);
+                            if let Some(connection_id) = connection_id {
+                                if let Some(index) = streams.iter().position(|stream| {
+                                    stream.source == source
+                                        && stream.connection_id == connection_id
+                                }) {
+                                    streams.swap_remove(index);
+                                }
                             }
                         }
                         input_channels.borrow_mut().push_failure(

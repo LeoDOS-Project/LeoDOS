@@ -9,7 +9,8 @@ mod sender;
 
 pub use clock::{CfeClock, Clock};
 pub use endpoint::{
-    EndpointError, EndpointListener, EndpointReceiver, EndpointSender, RecvKind, SrsppEndpoint,
+    Connection, EndpointError, EndpointListener, EndpointReceiver, EndpointSender, RecvKind,
+    SrsppEndpoint,
 };
 
 use leodos_libcfs::cfe::time::SysTime;

@@ -64,6 +64,8 @@ pub struct SrsppReceiver<
     recv_buffer: [u8; MTU],
     /// Buffer for building outgoing ACK packets.
     ack_buffer: [u8; 32],
+    /// Connection identifier copied from the first accepted packet.
+    connection_id: Option<u8>,
 }
 
 impl<
@@ -97,6 +99,7 @@ impl<
             eos_observed: false,
             recv_buffer: [0u8; MTU],
             ack_buffer: [0u8; 32],
+            connection_id: None,
         }
     }
 
@@ -139,7 +142,9 @@ impl<
     /// True once the EOS sequence has been ACKed by the receiver state
     /// machine — i.e. expected_seq has advanced strictly past eos_seq.
     fn eos_reached(&self) -> bool {
-        let Some(eos) = self.eos_seq else { return false };
+        let Some(eos) = self.eos_seq else {
+            return false;
+        };
         seq_strictly_past(self.machine.expected_seq().value(), eos.value())
     }
 
@@ -219,6 +224,14 @@ impl<
             SrsppType::Data => {
                 let data = SrsppDataPacket::parse(packet)
                     .map_err(|e| SrsppError::PacketError(format!("{:?}", e)))?;
+                let connection_id = data.srspp_header.connection_id();
+                if self
+                    .connection_id
+                    .is_some_and(|expected| expected != connection_id)
+                {
+                    return Ok(());
+                }
+                self.connection_id = Some(connection_id);
 
                 let outcome = self.machine.handle_data(
                     data.primary.sequence_count(),
@@ -242,6 +255,14 @@ impl<
                 // eos_reached and never as a 0-byte Data event.
                 let eos = SrsppEosPacket::parse(packet)
                     .map_err(|e| SrsppError::PacketError(format!("{:?}", e)))?;
+                let connection_id = eos.srspp_header.connection_id();
+                if self
+                    .connection_id
+                    .is_some_and(|expected| expected != connection_id)
+                {
+                    return Ok(());
+                }
+                self.connection_id = Some(connection_id);
 
                 let seq = eos.primary.sequence_count();
                 if self.eos_seq.is_none() {
@@ -249,11 +270,9 @@ impl<
                 }
 
                 let before = self.machine.expected_seq().value();
-                let outcome = self.machine.handle_data(
-                    seq,
-                    eos.primary.sequence_flag(),
-                    &[],
-                )?;
+                let outcome = self
+                    .machine
+                    .handle_data(seq, eos.primary.sequence_flag(), &[])?;
                 let after = self.machine.expected_seq().value();
 
                 if let Some(eos_seq) = self.eos_seq {
@@ -280,10 +299,9 @@ impl<
     /// Fires when the delayed ACK timer expires and sends an ACK.
     async fn handle_ack_timeout(&mut self) -> Result<(), SrsppError> {
         self.ack_timer = None;
-        let result = self.ack_state.on_ack_timeout(
-            self.machine.expected_seq(),
-            self.machine.recv_bitmap(),
-        );
+        let result = self
+            .ack_state
+            .on_ack_timeout(self.machine.expected_seq(), self.machine.recv_bitmap());
         self.apply_result(result).await
     }
 
@@ -301,6 +319,7 @@ impl<
             let ack = SrsppAckPacket::builder()
                 .buffer(&mut self.ack_buffer)
                 .source_address(self.local_address)
+                .connection_id(self.connection_id.unwrap_or(0))
                 .target(ack.destination)
                 .apid(self.apid)
                 .function_code(self.function_code)

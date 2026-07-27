@@ -13,12 +13,12 @@ use leodos_libcfs::error::CfsError;
 use leodos_libcfs::log;
 use leodos_libcfs::runtime::Runtime;
 
+use leodos_libcfs::join;
 use leodos_protocols::datalink::link::cfs::sb::SbDatalink;
 use leodos_protocols::network::isl::address::Address;
 use leodos_protocols::network::isl::address::SpacecraftId;
 use leodos_protocols::network::ptp::PointToPoint;
 use leodos_protocols::network::spp::Apid;
-use leodos_libcfs::join;
 use leodos_protocols::transport::srspp::api::cfs::CfeClock;
 use leodos_protocols::transport::srspp::api::cfs::RecvKind;
 use leodos_protocols::transport::srspp::api::cfs::SrsppEndpoint;
@@ -101,7 +101,9 @@ async fn run() -> Result<(), CfsError> {
         log!("Ping: scid {} is not a configured satellite", scid)?;
         return Ok(());
     };
-    let Address::Satellite(point) = address else { unreachable!() };
+    let Address::Satellite(point) = address else {
+        unreachable!()
+    };
 
     let recv_mid = MsgId::local_cmd(bindings::PING_ROUTER_RECV_TOPICID as u16);
     let send_mid = MsgId::local_cmd(bindings::ROUTER_SEND_TOPICID as u16);
@@ -150,7 +152,9 @@ async fn run() -> Result<(), CfsError> {
 
     log!("Ping ready on sat({}, {})", point.orb, point.sat)?;
 
-    let mut listener = endpoint.listener().map_err(|_| CfsError::Osal(leodos_libcfs::error::OsalError::Error))?;
+    let mut listener = endpoint
+        .listener()
+        .map_err(|_| CfsError::Osal(leodos_libcfs::error::OsalError::Error))?;
 
     let serve = async {
         let mut recv_buf = [0u8; 128];
@@ -183,7 +187,7 @@ async fn run() -> Result<(), CfsError> {
                 met_subseconds: U32::new(met.subseconds()),
                 sent_ms: U64::new(sent_ms),
             };
-            let Ok(mut tx) = endpoint.sender(source) else {
+            let Ok(mut tx) = endpoint.sender(source.sender()) else {
                 let _ = log!("Ping: cannot allocate sender to {:?}", source);
                 continue;
             };
@@ -203,11 +207,8 @@ async fn run() -> Result<(), CfsError> {
         Ok::<(), leodos_protocols::transport::srspp::api::cfs::TransportError<CfsError>>(())
     };
 
-    let (run_res, serve_res) = join!(
-        endpoint.run(network, FixedRto::new(1000), CfeClock),
-        serve
-    )
-    .await;
+    let (run_res, serve_res) =
+        join!(endpoint.run(network, FixedRto::new(1000), CfeClock), serve).await;
     if let Err(e) = run_res {
         let _ = log!("Ping: endpoint run exited: {}", e);
     }

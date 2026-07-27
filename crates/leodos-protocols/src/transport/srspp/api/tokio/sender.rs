@@ -1,10 +1,9 @@
-
 use zerocopy::{Immutable, IntoBytes};
 
 use crate::buffer_pool::BufferPool;
-use crate::network::{NetworkRead, NetworkWrite};
 use crate::network::isl::address::Address;
 use crate::network::spp::SequenceCount;
+use crate::network::{NetworkRead, NetworkWrite};
 use crate::transport::srspp::machine::sender::SenderAction;
 use crate::transport::srspp::machine::sender::SenderActions;
 use crate::transport::srspp::machine::sender::SenderConfig;
@@ -53,6 +52,8 @@ pub struct SrsppSender<
     recv_buffer: P::Buf<'pool>,
     /// Buffer for building outgoing data packets.
     tx_buffer: P::Buf<'pool>,
+    /// Identifies this connection at the receiver.
+    connection_id: u8,
 }
 
 impl<
@@ -73,6 +74,19 @@ impl<
         pool: &'pool P,
         buf_size: usize,
     ) -> Result<Self, P::Error> {
+        Self::new_with_connection_id(config, link, rto_policy, ticks_per_sec, pool, buf_size, 0)
+    }
+
+    /// Creates a sender with an explicit connection identifier.
+    pub fn new_with_connection_id(
+        config: SenderConfig,
+        link: L,
+        rto_policy: Rto,
+        ticks_per_sec: u32,
+        pool: &'pool P,
+        buf_size: usize,
+        connection_id: u8,
+    ) -> Result<Self, P::Error> {
         Ok(Self {
             link,
             rto_policy,
@@ -83,6 +97,7 @@ impl<
             start_time: Instant::now(),
             recv_buffer: pool.alloc_bytes(MTU)?,
             tx_buffer: pool.alloc_bytes(MTU)?,
+            connection_id,
         })
     }
 
@@ -92,7 +107,11 @@ impl<
     /// This returns when all packets have been transmitted (but not necessarily ACKed).
     ///
     /// For guaranteed delivery, call `flush()` after sending.
-    pub async fn send(&mut self, target: Address, data: &(impl IntoBytes + Immutable + ?Sized)) -> Result<(), SrsppError> {
+    pub async fn send(
+        &mut self,
+        target: Address,
+        data: &(impl IntoBytes + Immutable + ?Sized),
+    ) -> Result<(), SrsppError> {
         let data = data.as_bytes();
         self.machine
             .handle(SenderEvent::SendRequest { target, data }, &mut self.actions)?;
@@ -167,56 +186,44 @@ impl<
                     let apid = cfg.apid;
                     let function_code = cfg.function_code;
 
-                    let packet_len =
-                        if let Some(info) = self.machine.get_payload(seq) {
-                            if info.is_eos {
-                                SrsppEosPacket::builder()
-                                    .buffer(&mut self.tx_buffer[..])
-                                    .source_address(source_address)
-                                    .target(info.target)
-                                    .apid(apid)
-                                    .function_code(function_code)
-                                    .sequence_count(seq)
-                                    .build()
-                                    .map_err(|e| {
-                                        SrsppError::PacketError(
-                                            format!("{:?}", e),
-                                        )
-                                    })?;
-                                Some(core::mem::size_of::<SrsppEosPacket>())
-                            } else {
-                                let pkt = SrsppDataPacket::builder()
-                                    .buffer(&mut self.tx_buffer[..])
-                                    .source_address(source_address)
-                                    .target(info.target)
-                                    .apid(apid)
-                                    .function_code(function_code)
-                                    .sequence_count(seq)
-                                    .sequence_flag(info.flags)
-                                    .payload_len(info.payload.len())
-                                    .build()
-                                    .map_err(|e| {
-                                        SrsppError::PacketError(
-                                            format!("{:?}", e),
-                                        )
-                                    })?;
-                                pkt.payload.copy_from_slice(info.payload);
-                                Some(
-                                    SrsppDataPacket::HEADER_SIZE
-                                        + info.payload.len(),
-                                )
-                            }
+                    let packet_len = if let Some(info) = self.machine.get_payload(seq) {
+                        if info.is_eos {
+                            SrsppEosPacket::builder()
+                                .buffer(&mut self.tx_buffer[..])
+                                .source_address(source_address)
+                                .connection_id(self.connection_id)
+                                .target(info.target)
+                                .apid(apid)
+                                .function_code(function_code)
+                                .sequence_count(seq)
+                                .build()
+                                .map_err(|e| SrsppError::PacketError(format!("{:?}", e)))?;
+                            Some(core::mem::size_of::<SrsppEosPacket>())
                         } else {
-                            None
-                        };
+                            let pkt = SrsppDataPacket::builder()
+                                .buffer(&mut self.tx_buffer[..])
+                                .source_address(source_address)
+                                .connection_id(self.connection_id)
+                                .target(info.target)
+                                .apid(apid)
+                                .function_code(function_code)
+                                .sequence_count(seq)
+                                .sequence_flag(info.flags)
+                                .payload_len(info.payload.len())
+                                .build()
+                                .map_err(|e| SrsppError::PacketError(format!("{:?}", e)))?;
+                            pkt.payload.copy_from_slice(info.payload);
+                            Some(SrsppDataPacket::HEADER_SIZE + info.payload.len())
+                        }
+                    } else {
+                        None
+                    };
 
                     if let Some(len) = packet_len {
                         self.link
                             .write(&self.tx_buffer[..len])
                             .await
-                            .map_err(|e| {
-                                SrsppError::Network(e.to_string())
-                            })?;
+                            .map_err(|e| SrsppError::Network(e.to_string()))?;
 
                         self.machine.mark_transmitted(seq);
 
@@ -224,10 +231,8 @@ impl<
                         let elapsed = now.duration_since(self.start_time);
                         let now_secs = elapsed.as_secs() as u32;
                         let rto = self.rto_policy.rto_ticks(now_secs);
-                        let deadline =
-                            now + ticks_to_duration(rto, self.ticks_per_sec);
-                        self.retransmit_timers
-                            .insert(seq.value(), deadline);
+                        let deadline = now + ticks_to_duration(rto, self.ticks_per_sec);
+                        self.retransmit_timers.insert(seq.value(), deadline);
                     }
                 }
                 SenderAction::StopTimer { seq } => {
@@ -249,14 +254,18 @@ impl<
 
     /// Parses an incoming packet and processes it if it is an ACK.
     async fn handle_incoming(&mut self, packet: &[u8]) -> Result<(), SrsppError> {
-        let parsed = SrsppPacket::parse(packet)
-            .map_err(|e| SrsppError::PacketError(format!("{:?}", e)))?;
-        let srspp_type = parsed.srspp_type()
+        let parsed =
+            SrsppPacket::parse(packet).map_err(|e| SrsppError::PacketError(format!("{:?}", e)))?;
+        let srspp_type = parsed
+            .srspp_type()
             .map_err(|e| SrsppError::PacketError(format!("{:?}", e)))?;
 
         if srspp_type == SrsppType::Ack {
             let ack = SrsppAckPacket::parse(packet)
                 .map_err(|e| SrsppError::PacketError(format!("{:?}", e)))?;
+            if ack.srspp_header.connection_id() != self.connection_id {
+                return Ok(());
+            }
 
             self.machine.handle(
                 SenderEvent::AckReceived {

@@ -9,7 +9,6 @@ use leodos_libcfs::cfe::duration::Duration;
 use leodos_libcfs::cfe::time::SysTime;
 
 use crate::network::NetworkWrite;
-use crate::network::isl::address::Address;
 use crate::network::spp::SequenceCount;
 use crate::transport::srspp::api::cfs::Clock;
 use crate::transport::srspp::machine::receiver::AckInfo;
@@ -26,6 +25,7 @@ use crate::transport::srspp::packet::SrsppType;
 use crate::utils::cell::SyncRefCell;
 use heapless::LinearMap;
 
+use super::Connection;
 use super::TransportError;
 
 /// Buffer size for outgoing ACK packets.
@@ -50,7 +50,7 @@ pub(super) struct StreamState<R: ReceiverBackend> {
 /// Multi-source receive state shared by listener and explicit receiver views.
 pub(super) struct MultiReceiverState<E, R: ReceiverBackend, const MAX_STREAMS: usize> {
     pub(super) config: ReceiverConfig,
-    pub(super) streams: LinearMap<Address, StreamState<R>, MAX_STREAMS>,
+    pub(super) streams: LinearMap<Connection, StreamState<R>, MAX_STREAMS>,
     pub(super) ack_delay: Duration,
     pub(super) error: Option<TransportError<E>>,
 }
@@ -78,7 +78,10 @@ where
             let Ok(data) = SrsppDataPacket::parse(packet) else {
                 return Ok(());
             };
-            let source_address = data.srspp_header.source_address();
+            let connection = Connection::new(
+                data.srspp_header.source_address(),
+                data.srspp_header.connection_id(),
+            );
             let seq = data.primary.sequence_count();
             let flags = data.primary.sequence_flag();
             // DATA arriving after the previous connection's EOS was
@@ -90,7 +93,7 @@ where
             state.with_mut(|s| {
                 let should_reap = s
                     .streams
-                    .get(&source_address)
+                    .get(&connection)
                     .and_then(|stream| {
                         let eos = stream.eos_seq?;
                         Some(seq_strictly_past(
@@ -100,30 +103,32 @@ where
                     })
                     .unwrap_or(false);
                 if should_reap {
-                    let _ = s.streams.remove(&source_address);
+                    let _ = s.streams.remove(&connection);
                 }
             });
-            let result =
-                drive_segment(state, source_address, seq, flags, &data.payload)?;
-            drive_actions(state, ack_buffer, source_address, result, clock, link).await
+            let result = drive_segment(state, connection, seq, flags, &data.payload)?;
+            drive_actions(state, ack_buffer, connection, result, clock, link).await
         }
         Ok(SrsppType::Eos) => {
             let Ok(eos) = SrsppEosPacket::parse(packet) else {
                 return Ok(());
             };
-            let source_address = eos.srspp_header.source_address();
+            let connection = Connection::new(
+                eos.srspp_header.source_address(),
+                eos.srspp_header.connection_id(),
+            );
             let seq = eos.primary.sequence_count();
             let flags = eos.primary.sequence_flag();
             // Record eos_seq before driving the segment so drive_segment
             // can drain the synthetic empty message produced when
             // expected_seq advances past the EOS slot.
             state.with_mut(|s| {
-                if !s.streams.contains_key(&source_address) {
+                if !s.streams.contains_key(&connection) {
                     let _ = s.streams.insert(
-                        source_address,
+                        connection,
                         StreamState {
                             machine: R::new(),
-                            ack_state: AckState::new(&s.config, source_address),
+                            ack_state: AckState::new(&s.config, connection.sender()),
                             ack_deadline: None,
                             progress_deadline: None,
                             eos_seq: None,
@@ -131,7 +136,7 @@ where
                         },
                     );
                 }
-                if let Some(stream) = s.streams.get_mut(&source_address) {
+                if let Some(stream) = s.streams.get_mut(&connection) {
                     if stream.eos_seq.is_none() {
                         stream.eos_seq = Some(seq);
                     }
@@ -141,8 +146,8 @@ where
             // sequence number advances expected_seq and gets ACKed; the
             // resulting empty message is drained inside drive_segment so
             // the consumer never observes it as a 0-byte data event.
-            let result = drive_segment(state, source_address, seq, flags, &[])?;
-            drive_actions(state, ack_buffer, source_address, result, clock, link).await
+            let result = drive_segment(state, connection, seq, flags, &[])?;
+            drive_actions(state, ack_buffer, connection, result, clock, link).await
         }
         _ => Ok(()),
     }
@@ -164,7 +169,7 @@ pub(super) fn seq_strictly_past(seq: u16, target: u16) -> bool {
 /// resulting ACK / timer actions.
 fn drive_segment<E, R, const MAX_STREAMS: usize>(
     state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS>>,
-    source: Address,
+    connection: Connection,
     seq: SequenceCount,
     flags: crate::network::spp::SequenceFlag,
     payload: &[u8],
@@ -174,12 +179,12 @@ where
     R: ReceiverBackend,
 {
     state.with_mut(|s| -> Result<HandleResult, TransportError<E>> {
-        if !s.streams.contains_key(&source) {
+        if !s.streams.contains_key(&connection) {
             let _ = s.streams.insert(
-                source,
+                connection,
                 StreamState {
                     machine: R::new(),
-                    ack_state: AckState::new(&s.config, source),
+                    ack_state: AckState::new(&s.config, connection.sender()),
                     ack_deadline: None,
                     progress_deadline: None,
                     eos_seq: None,
@@ -187,7 +192,7 @@ where
                 },
             );
         }
-        if let Some(stream) = s.streams.get_mut(&source) {
+        if let Some(stream) = s.streams.get_mut(&connection) {
             let before = stream.machine.expected_seq().value();
             let outcome = stream.machine.handle_data(seq, flags, payload)?;
             let after = stream.machine.expected_seq().value();
@@ -201,10 +206,7 @@ where
                 let eos_raw = eos.value();
                 let was_past = seq_strictly_past(before, eos_raw);
                 let now_past = seq_strictly_past(after, eos_raw);
-                if !was_past
-                    && now_past
-                    && stream.machine.message_len() == Some(0)
-                {
+                if !was_past && now_past && stream.machine.message_len() == Some(0) {
                     let _ = stream.machine.take_message();
                 }
             }
@@ -237,15 +239,18 @@ where
     let ack_expired = state.with(|s| {
         s.streams
             .iter()
-            .filter_map(|(source, stream)| {
-                stream.ack_deadline.filter(|&d| now >= d).map(|_| *source)
+            .filter_map(|(connection, stream)| {
+                stream
+                    .ack_deadline
+                    .filter(|&d| now >= d)
+                    .map(|_| *connection)
             })
             .collect::<heapless::Vec<_, MAX_STREAMS>>()
     });
 
-    for source in ack_expired {
+    for connection in ack_expired {
         let result = state.with_mut(|s| {
-            if let Some(stream) = s.streams.get_mut(&source) {
+            if let Some(stream) = s.streams.get_mut(&connection) {
                 stream.ack_deadline = None;
                 stream
                     .ack_state
@@ -254,33 +259,32 @@ where
                 HandleResult::default()
             }
         });
-        drive_actions(state, ack_buffer, source, result, clock, link).await?;
+        drive_actions(state, ack_buffer, connection, result, clock, link).await?;
     }
 
     let progress_expired = state.with(|s| {
         s.streams
             .iter()
-            .filter_map(|(source, stream)| {
+            .filter_map(|(connection, stream)| {
                 stream
                     .progress_deadline
                     .filter(|&d| now >= d)
-                    .map(|_| *source)
+                    .map(|_| *connection)
             })
             .collect::<heapless::Vec<_, MAX_STREAMS>>()
     });
 
-    for source in progress_expired {
-        let result = state
-            .with_mut(|s| -> Result<HandleResult, TransportError<E>> {
-                if let Some(stream) = s.streams.get_mut(&source) {
-                    stream.progress_deadline = None;
-                    let outcome = stream.machine.skip_gap()?;
-                    Ok(stream.ack_state.on_gap_skip(outcome))
-                } else {
-                    Ok(HandleResult::default())
-                }
-            })?;
-        drive_actions(state, ack_buffer, source, result, clock, link).await?;
+    for connection in progress_expired {
+        let result = state.with_mut(|s| -> Result<HandleResult, TransportError<E>> {
+            if let Some(stream) = s.streams.get_mut(&connection) {
+                stream.progress_deadline = None;
+                let outcome = stream.machine.skip_gap()?;
+                Ok(stream.ack_state.on_gap_skip(outcome))
+            } else {
+                Ok(HandleResult::default())
+            }
+        })?;
+        drive_actions(state, ack_buffer, connection, result, clock, link).await?;
     }
 
     Ok(())
@@ -306,7 +310,7 @@ where
 async fn drive_actions<E, R, C, const MAX_STREAMS: usize>(
     state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS>>,
     ack_buffer: &mut [u8],
-    source: Address,
+    connection: Connection,
     result: HandleResult,
     clock: &C,
     link: &mut impl NetworkWrite<Error = E>,
@@ -332,6 +336,7 @@ where
         let ack = SrsppAckPacket::builder()
             .buffer(ack_buffer)
             .source_address(local_address)
+            .connection_id(connection.id())
             .target(destination)
             .apid(apid)
             .function_code(function_code)
@@ -348,7 +353,7 @@ where
     let now = clock.now();
     state.with_mut(|s| {
         if let Some(action) = result.ack_timer {
-            if let Some(entry) = s.streams.get_mut(&source) {
+            if let Some(entry) = s.streams.get_mut(&connection) {
                 entry.ack_deadline = match action {
                     TimerAction::Start { .. } => Some(now + SysTime::from(ack_delay)),
                     TimerAction::Stop => None,
@@ -356,7 +361,7 @@ where
             }
         }
         if let Some(action) = result.progress_timer {
-            if let Some(entry) = s.streams.get_mut(&source) {
+            if let Some(entry) = s.streams.get_mut(&connection) {
                 entry.progress_deadline = match action {
                     TimerAction::Start { ticks } => {
                         let delay = Duration::from_millis(ticks);

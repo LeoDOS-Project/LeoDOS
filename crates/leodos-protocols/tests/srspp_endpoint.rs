@@ -14,10 +14,10 @@ use core::task::Poll;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+use futures::FutureExt;
 use futures::executor::block_on;
 use futures::pin_mut;
 use futures::select_biased;
-use futures::FutureExt;
 
 use leodos_libcfs::cfe::duration::Duration;
 use leodos_libcfs::cfe::time::SysTime;
@@ -216,12 +216,92 @@ fn endpoint_data_roundtrip() {
             tx.flush().await.unwrap();
             let mut buf = [0u8; 64];
             let (source, kind) = listener.recv(&mut buf).await.unwrap();
-            assert_eq!(source, addr_a());
+            assert_eq!(source.sender(), addr_a());
             assert_eq!(kind, RecvKind::Data(5));
             assert_eq!(&buf[..5], b"hello");
         };
-        let run_a = endpoint_a.run(link_a, FixedRto::new(1000), MockClock).fuse();
-        let run_b = endpoint_b.run(link_b, FixedRto::new(1000), MockClock).fuse();
+        let run_a = endpoint_a
+            .run(link_a, FixedRto::new(1000), MockClock)
+            .fuse();
+        let run_b = endpoint_b
+            .run(link_b, FixedRto::new(1000), MockClock)
+            .fuse();
+        pin_mut!(test, run_a, run_b);
+        select_biased! {
+            () = test.fuse() => {},
+            r = run_a => panic!("endpoint_a.run exited: {:?}", r),
+            r = run_b => panic!("endpoint_b.run exited: {:?}", r),
+        }
+    });
+}
+
+#[test]
+fn concurrent_connections_to_the_same_target_are_demultiplexed() {
+    let pool_a = HeapBufferPool::new(64 * 1024);
+    let pool_b = HeapBufferPool::new(64 * 1024);
+    let endpoint_a: TestEndpoint = SrsppEndpoint::new(
+        &pool_a,
+        SRSPP_BUF,
+        sender_config(addr_a()),
+        receiver_config(addr_a()),
+        NoStore,
+        AlwaysReachable,
+    )
+    .unwrap();
+    let endpoint_b: TestEndpoint = SrsppEndpoint::new(
+        &pool_b,
+        SRSPP_BUF,
+        sender_config(addr_b()),
+        receiver_config(addr_b()),
+        NoStore,
+        AlwaysReachable,
+    )
+    .unwrap();
+
+    let (link_a, link_b) = MockLink::pair();
+    let mut first = endpoint_a.sender(addr_b()).unwrap();
+    let mut second = endpoint_a.sender(addr_b()).unwrap();
+    assert_ne!(first.connection_id(), second.connection_id());
+    let mut listener = endpoint_b.listener().unwrap();
+
+    block_on(async {
+        let test = async {
+            first.send(b"first").await.unwrap();
+            second.send(b"second").await.unwrap();
+
+            let receive = async {
+                let mut buf = [0u8; 64];
+                let mut received = [(0u8, [0u8; 6], 0usize); 2];
+                for item in &mut received {
+                    let (connection, kind) = listener.recv(&mut buf).await.unwrap();
+                    let RecvKind::Data(len) = kind else {
+                        panic!("expected data");
+                    };
+                    item.0 = connection.id();
+                    item.1[..len].copy_from_slice(&buf[..len]);
+                    item.2 = len;
+                }
+                received
+            };
+
+            let flush = async {
+                futures::future::join(first.flush(), second.flush()).await
+            };
+            let (received, (first_result, second_result)) =
+                futures::future::join(receive, flush).await;
+            first_result.unwrap();
+            second_result.unwrap();
+
+            assert!(received.iter().any(|(_, data, len)| &data[..*len] == b"first"));
+            assert!(received.iter().any(|(_, data, len)| &data[..*len] == b"second"));
+            assert_ne!(received[0].0, received[1].0);
+        };
+        let run_a = endpoint_a
+            .run(link_a, FixedRto::new(1000), MockClock)
+            .fuse();
+        let run_b = endpoint_b
+            .run(link_b, FixedRto::new(1000), MockClock)
+            .fuse();
         pin_mut!(test, run_a, run_b);
         select_biased! {
             () = test.fuse() => {},
@@ -267,11 +347,19 @@ fn endpoint_empty_data_is_data_zero_not_eos() {
             tx.flush().await.unwrap();
             let mut buf = [0u8; 64];
             let (source, kind) = listener.recv(&mut buf).await.unwrap();
-            assert_eq!(source, addr_a());
-            assert_eq!(kind, RecvKind::Data(0), "empty DATA must not surface as Eos");
+            assert_eq!(source.sender(), addr_a());
+            assert_eq!(
+                kind,
+                RecvKind::Data(0),
+                "empty DATA must not surface as Eos"
+            );
         };
-        let run_a = endpoint_a.run(link_a, FixedRto::new(1000), MockClock).fuse();
-        let run_b = endpoint_b.run(link_b, FixedRto::new(1000), MockClock).fuse();
+        let run_a = endpoint_a
+            .run(link_a, FixedRto::new(1000), MockClock)
+            .fuse();
+        let run_b = endpoint_b
+            .run(link_b, FixedRto::new(1000), MockClock)
+            .fuse();
         pin_mut!(test, run_a, run_b);
         select_biased! {
             () = test.fuse() => {},
@@ -328,8 +416,12 @@ fn endpoint_eos_roundtrip() {
             let (_src, k2) = listener.recv(&mut buf).await.unwrap();
             assert_eq!(k2, RecvKind::Eos);
         };
-        let run_a = endpoint_a.run(link_a, FixedRto::new(1000), MockClock).fuse();
-        let run_b = endpoint_b.run(link_b, FixedRto::new(1000), MockClock).fuse();
+        let run_a = endpoint_a
+            .run(link_a, FixedRto::new(1000), MockClock)
+            .fuse();
+        let run_b = endpoint_b
+            .run(link_b, FixedRto::new(1000), MockClock)
+            .fuse();
         pin_mut!(test, run_a, run_b);
         select_biased! {
             () = test.fuse() => {},
@@ -385,7 +477,7 @@ async fn endpoint_multi_cycle_ping_pong() {
             let (_, k2) = listener.recv(&mut buf).await.unwrap();
             assert_eq!(k2, RecvKind::Eos, "cycle {} ping eos", cycle);
             drop(listener);
-            let mut tx = endpoint_sat.sender(source).unwrap();
+            let mut tx = endpoint_sat.sender(source.sender()).unwrap();
             tx.send(b"pong").await.unwrap();
             tx.send_eos().await.unwrap();
             tx.flush().await.unwrap();
@@ -403,7 +495,7 @@ async fn endpoint_multi_cycle_ping_pong() {
             drop(tx);
             let mut listener = endpoint_ground.listener().unwrap();
             let (src, k1) = listener.recv(&mut buf).await.unwrap();
-            assert_eq!(src, addr_b(), "cycle {} pong source", cycle);
+            assert_eq!(src.sender(), addr_b(), "cycle {} pong source", cycle);
             assert!(matches!(k1, RecvKind::Data(_)), "cycle {} pong data", cycle);
             assert_eq!(&buf[..4], b"pong", "cycle {} pong payload", cycle);
             let (_, k2) = listener.recv(&mut buf).await.unwrap();
@@ -415,8 +507,12 @@ async fn endpoint_multi_cycle_ping_pong() {
     let test = async {
         futures::future::join(ground_loop, sat_serve).await;
     };
-    let run_g = endpoint_ground.run(link_ground, FixedRto::new(1000), MockClock).fuse();
-    let run_s = endpoint_sat.run(link_sat, FixedRto::new(1000), MockClock).fuse();
+    let run_g = endpoint_ground
+        .run(link_ground, FixedRto::new(1000), MockClock)
+        .fuse();
+    let run_s = endpoint_sat
+        .run(link_sat, FixedRto::new(1000), MockClock)
+        .fuse();
     pin_mut!(test, run_g, run_s);
     select_biased! {
         () = test.fuse() => {},

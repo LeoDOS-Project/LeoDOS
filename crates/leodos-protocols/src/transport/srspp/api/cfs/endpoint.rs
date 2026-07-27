@@ -3,7 +3,7 @@
 //! [`SrsppEndpoint`] owns one link plus a pool of pre-allocated sender
 //! and receiver state, and exposes three orthogonal views:
 //!
-//! - [`SrsppEndpoint::sender`] — outbound bound to one target.
+//! - [`SrsppEndpoint::sender`] — outbound connection to one target.
 //! - [`SrsppEndpoint::receiver`] — inbound bound to one source.
 //! - [`SrsppEndpoint::listener`] — inbound from any source.
 //!
@@ -12,11 +12,7 @@
 //!
 //! 1. Two listeners are not allowed simultaneously.
 //! 2. Two receivers bound to the same source are not allowed.
-//! 3. Two senders bound to the same target are not allowed.
-//! 4. A listener and any explicit receiver are mutually exclusive.
-//! 5. A listener coexists with explicit senders; the listener handler
-//!    obtains its reply path through the same sender pool, so a
-//!    duplicate-target conflict surfaces as case 3.
+//! 3. A listener and any explicit receiver are mutually exclusive.
 //!
 //! View handles release their slot on drop, so the slots are reusable
 //! across the endpoint's lifetime.
@@ -84,10 +80,40 @@ enum Mode {
     Receivers,
 }
 
-/// Pre-allocated sender slot. Bound to a target on `sender()`, reset
-/// and unbound on view drop.
+/// Identifies an incoming connection.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Connection {
+    sender: Address,
+    id: u8,
+}
+
+impl Connection {
+    /// Creates a connection identifier from its sender and sender-assigned ID.
+    pub const fn new(sender: Address, id: u8) -> Self {
+        Self { sender, id }
+    }
+
+    /// Returns the address that created the connection.
+    pub const fn sender(self) -> Address {
+        self.sender
+    }
+
+    /// Returns the identifier assigned by the sender.
+    pub const fn id(self) -> u8 {
+        self.id
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+struct TxBinding {
+    target: Address,
+    connection_id: u8,
+}
+
+/// Pre-allocated sender slot. Bound on `sender()`, reset and unbound
+/// when the sender is dropped.
 struct TxSlot<'pool, E, P: BufferPool + 'pool, const WIN: usize, const MTU: usize> {
-    target: Cell<Option<Address>>,
+    binding: Cell<Option<TxBinding>>,
     state: SyncRefCell<SenderState<'pool, E, P, WIN, MTU>>,
 }
 
@@ -109,9 +135,6 @@ pub enum EndpointError<E> {
     /// A receiver is already bound to this source (rule 2).
     #[error("source already bound")]
     SourceBound(Address),
-    /// A sender is already bound to this target (rule 3).
-    #[error("target already bound")]
-    TargetBound(Address),
     /// All sender slots are in use.
     #[error("no free tx slots")]
     NoTxSlots,
@@ -192,7 +215,7 @@ impl<
         for _ in 0..MAX_TX {
             let machine = SenderMachine::new(sender_config.clone(), pool, buf_size)?;
             let _ = tx_slots.push(TxSlot {
-                target: Cell::new(None),
+                binding: Cell::new(None),
                 state: SyncRefCell::new(SenderState {
                     machine,
                     actions: SenderActions::new(),
@@ -228,36 +251,36 @@ impl<
         self.shutdown.set(true);
     }
 
-    /// Allocates a sender bound to `target`.
+    /// Opens a connection to `target`.
     ///
-    /// Returns [`EndpointError::TargetBound`] if a sender is already alive
-    /// for `target`, or [`EndpointError::NoTxSlots`] if all slots are in use.
+    /// Each live sender receives a distinct connection ID. More than one
+    /// sender may therefore communicate with the same target concurrently.
     pub fn sender(
         &self,
         target: Address,
     ) -> Result<EndpointSender<'_, 'pool, E, P, S, Re, WIN, MTU>, EndpointError<E>> {
-        if self
+        let Some((connection_id, slot)) = self
             .tx_slots
             .iter()
-            .any(|slot| slot.target.get() == Some(target))
-        {
-            return Err(EndpointError::TargetBound(target));
-        }
-        let Some(slot) = self
-            .tx_slots
-            .iter()
-            .find(|slot| slot.target.get().is_none())
+            .enumerate()
+            .find(|(_, slot)| slot.binding.get().is_none())
         else {
             return Err(EndpointError::NoTxSlots);
         };
+        let connection_id =
+            u8::try_from(connection_id).map_err(|_| EndpointError::NoTxSlots)?;
         reset_slot(slot);
-        slot.target.set(Some(target));
+        slot.binding.set(Some(TxBinding {
+            target,
+            connection_id,
+        }));
         Ok(EndpointSender {
             state: &slot.state,
-            slot_target: &slot.target,
+            slot_binding: &slot.binding,
             dtn: &self.dtn,
             origin: self.origin,
             target,
+            connection_id,
         })
     }
 
@@ -278,9 +301,7 @@ impl<
         if already {
             return Err(EndpointError::SourceBound(source));
         }
-        let pushed = self
-            .bound_sources
-            .with_mut(|bs| bs.push(source).is_ok());
+        let pushed = self.bound_sources.with_mut(|bs| bs.push(source).is_ok());
         if !pushed {
             return Err(EndpointError::NoRxSlots);
         }
@@ -297,9 +318,7 @@ impl<
     ///
     /// Errors if a listener already exists (rule 1) or any explicit
     /// receiver is active (rule 4).
-    pub fn listener(
-        &self,
-    ) -> Result<EndpointListener<'_, E, Rb, MAX_STREAMS>, EndpointError<E>> {
+    pub fn listener(&self) -> Result<EndpointListener<'_, E, Rb, MAX_STREAMS>, EndpointError<E>> {
         match self.mode.get() {
             Mode::Listener => return Err(EndpointError::ListenerExists),
             Mode::Receivers => return Err(EndpointError::ReceiversActive),
@@ -345,14 +364,15 @@ impl<
             }
 
             for slot in self.tx_slots.iter() {
-                if slot.target.get().is_none() {
+                let Some(binding) = slot.binding.get() else {
                     continue;
-                }
+                };
                 if let Err(e) = drain_stored(
                     &slot.state,
                     &self.dtn,
                     &mut tx_buffer,
                     self.origin,
+                    binding.connection_id,
                     &rto_policy,
                     &clock,
                     &mut link,
@@ -365,6 +385,7 @@ impl<
                 if let Err(e) = transmit(
                     &slot.state,
                     &mut tx_buffer,
+                    binding.connection_id,
                     &rto_policy,
                     &clock,
                     &mut link,
@@ -404,24 +425,21 @@ impl<
                     return Err(err);
                 }
                 None => {
-                    if let Err(e) = receiver_handle_timeouts(
-                        &self.rx_state,
-                        &mut ack_buffer,
-                        &clock,
-                        &mut link,
-                    )
-                    .await
+                    if let Err(e) =
+                        receiver_handle_timeouts(&self.rx_state, &mut ack_buffer, &clock, &mut link)
+                            .await
                     {
                         self.set_errors(e.clone());
                         return Err(e);
                     }
                     for slot in self.tx_slots.iter() {
-                        if slot.target.get().is_none() {
+                        let Some(binding) = slot.binding.get() else {
                             continue;
-                        }
+                        };
                         if let Err(e) = sender_handle_timeouts(
                             &slot.state,
                             &mut tx_buffer,
+                            binding.connection_id,
                             &rto_policy,
                             &clock,
                             &mut link,
@@ -453,11 +471,11 @@ impl<
         };
         match parsed.srspp_type() {
             Ok(SrsppType::Data) | Ok(SrsppType::Eos) => {
-                let source = parsed.source_address();
+                let connection = Connection::new(parsed.source_address(), parsed.connection_id());
                 if self.mode.get() == Mode::Receivers {
                     let bound = self
                         .bound_sources
-                        .with(|bs| bs.iter().any(|&a| a == source));
+                        .with(|bs| bs.iter().any(|&a| a == connection.sender()));
                     if !bound {
                         return Ok(());
                     }
@@ -469,10 +487,17 @@ impl<
                     return Ok(());
                 };
                 let from = ack.srspp_header.source_address();
+                let connection_id = ack.srspp_header.connection_id();
                 let Some(slot) = self
                     .tx_slots
                     .iter()
-                    .find(|slot| slot.target.get() == Some(from))
+                    .find(|slot| {
+                        slot.binding.get()
+                            == Some(TxBinding {
+                                target: from,
+                                connection_id,
+                            })
+                    })
                 else {
                     return Ok(());
                 };
@@ -486,7 +511,7 @@ impl<
         let r = receiver_next_deadline(&self.rx_state);
         let mut earliest = r;
         for slot in self.tx_slots.iter() {
-            if slot.target.get().is_none() {
+            if slot.binding.get().is_none() {
                 continue;
             }
             let s = sender_next_deadline(&slot.state);
@@ -513,9 +538,10 @@ impl<
     /// receiver stream has surfaced its EOS to a consumer. Paired with
     /// the `shutdown` flag to drive a clean run-loop exit.
     fn is_quiescent(&self) -> bool {
-        let senders_idle = self.tx_slots.iter().all(|slot| {
-            slot.target.get().is_none() || slot.state.with(|s| s.machine.is_idle())
-        });
+        let senders_idle = self
+            .tx_slots
+            .iter()
+            .all(|slot| slot.binding.get().is_none() || slot.state.with(|s| s.machine.is_idle()));
         let recv_done = self.rx_state.with(|s| {
             s.streams
                 .iter()
@@ -525,9 +551,8 @@ impl<
     }
 }
 
-fn reset_slot<'pool, E, P, const WIN: usize, const MTU: usize>(
-    slot: &TxSlot<'pool, E, P, WIN, MTU>,
-) where
+fn reset_slot<'pool, E, P, const WIN: usize, const MTU: usize>(slot: &TxSlot<'pool, E, P, WIN, MTU>)
+where
     P: BufferPool + 'pool,
 {
     slot.state.with_mut(|s| {
@@ -553,10 +578,11 @@ pub struct EndpointSender<
     const MTU: usize,
 > {
     state: &'a SyncRefCell<SenderState<'pool, E, P, WIN, MTU>>,
-    slot_target: &'a Cell<Option<Address>>,
+    slot_binding: &'a Cell<Option<TxBinding>>,
     dtn: &'a SyncRefCell<DtnContext<S, Re>>,
     origin: Address,
     target: Address,
+    connection_id: u8,
 }
 
 impl<
@@ -578,7 +604,7 @@ impl<
             s.closed = false;
             s.error = None;
         });
-        self.slot_target.set(None);
+        self.slot_binding.set(None);
     }
 }
 
@@ -596,6 +622,11 @@ impl<
     /// Returns the bound target.
     pub fn target(&self) -> Address {
         self.target
+    }
+
+    /// Returns the ID assigned to this connection.
+    pub fn connection_id(&self) -> u8 {
+        self.connection_id
     }
 
     /// Sends data to the bound target.
@@ -746,11 +777,12 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
                 if let Some(ref e) = s.error {
                     return Poll::Ready(Err(e.clone()));
                 }
-                let Some(stream) = s.streams.get_mut(&self.source) else {
-                    return Poll::Pending;
-                };
-                if let Some(kind) = take_recv_event(stream, buf) {
-                    return Poll::Ready(Ok(kind));
+                for (connection, stream) in s.streams.iter_mut() {
+                    if connection.sender() == self.source {
+                        if let Some(kind) = take_recv_event(stream, buf) {
+                            return Poll::Ready(Ok(kind));
+                        }
+                    }
                 }
                 Poll::Pending
             })
@@ -761,10 +793,7 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
     /// Receives the next data message and processes it in-place with `f`.
     ///
     /// EOS markers are surfaced as `Ok(None)`; data messages as `Ok(Some(_))`.
-    pub async fn recv_with<F, Ret>(
-        &mut self,
-        f: F,
-    ) -> Result<Option<Ret>, TransportError<E>>
+    pub async fn recv_with<F, Ret>(&mut self, f: F) -> Result<Option<Ret>, TransportError<E>>
     where
         F: FnOnce(&[u8]) -> Ret,
     {
@@ -773,21 +802,23 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
                 if let Some(ref e) = s.error {
                     return Poll::Ready(Err(e.clone()));
                 }
-                let Some(stream) = s.streams.get(&self.source) else {
-                    return Poll::Pending;
-                };
-                match peek_recv_event(stream) {
-                    Some(o) => Poll::Ready(Ok(o)),
-                    None => Poll::Pending,
+                for (connection, stream) in s.streams.iter() {
+                    if connection.sender() == self.source {
+                        if let Some(outcome) = peek_recv_event(stream) {
+                            return Poll::Ready(Ok((*connection, outcome)));
+                        }
+                    }
                 }
+                Poll::Pending
             })
         })
         .await?;
 
+        let (connection, outcome) = outcome;
         match outcome {
             PeekOutcome::Eos => {
                 self.rx_state.with_mut(|s| {
-                    if let Some(stream) = s.streams.get_mut(&self.source) {
+                    if let Some(stream) = s.streams.get_mut(&connection) {
                         stream.eos_observed = true;
                     }
                 });
@@ -795,7 +826,7 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
             }
             PeekOutcome::Data => {
                 let ret = self.rx_state.with_mut(|s| {
-                    let stream = s.streams.get_mut(&self.source).unwrap();
+                    let stream = s.streams.get_mut(&connection).unwrap();
                     stream.machine.consume_message(f).unwrap()
                 });
                 Ok(Some(ret))
@@ -825,21 +856,21 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
 {
     /// Receives the next event from any source.
     ///
-    /// Returns the originating address paired with [`RecvKind::Data`]
+    /// Returns the connection paired with [`RecvKind::Data`]
     /// (payload copied into `buf`) or [`RecvKind::Eos`] (peer signaled
-    /// end-of-stream). Each source produces exactly one Eos event.
+    /// end-of-stream). Each connection produces exactly one Eos event.
     pub async fn recv(
         &mut self,
         buf: &mut [u8],
-    ) -> Result<(Address, RecvKind), TransportError<E>> {
+    ) -> Result<(Connection, RecvKind), TransportError<E>> {
         poll_fn(|_cx| {
             self.rx_state.with_mut(|s| {
                 if let Some(ref e) = s.error {
                     return Poll::Ready(Err(e.clone()));
                 }
-                for (source, stream) in s.streams.iter_mut() {
+                for (connection, stream) in s.streams.iter_mut() {
                     if let Some(kind) = take_recv_event(stream, buf) {
-                        return Poll::Ready(Ok((*source, kind)));
+                        return Poll::Ready(Ok((*connection, kind)));
                     }
                 }
                 Poll::Pending
@@ -850,23 +881,23 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
 
     /// Receives the next data message and processes it in-place with `f`.
     ///
-    /// Returns `Ok((source, Some(ret)))` for a data event and
-    /// `Ok((source, None))` for an EOS event.
+    /// Returns `Ok((connection, Some(ret)))` for a data event and
+    /// `Ok((connection, None))` for an EOS event.
     pub async fn recv_with<F, Ret>(
         &mut self,
         f: F,
-    ) -> Result<(Address, Option<Ret>), TransportError<E>>
+    ) -> Result<(Connection, Option<Ret>), TransportError<E>>
     where
         F: FnOnce(&[u8]) -> Ret,
     {
-        let (source, outcome) = poll_fn(|_cx| {
+        let (connection, outcome) = poll_fn(|_cx| {
             self.rx_state.with(|s| {
                 if let Some(ref e) = s.error {
                     return Poll::Ready(Err(e.clone()));
                 }
-                for (source, stream) in s.streams.iter() {
+                for (connection, stream) in s.streams.iter() {
                     if let Some(o) = peek_recv_event(stream) {
-                        return Poll::Ready(Ok((*source, o)));
+                        return Poll::Ready(Ok((*connection, o)));
                     }
                 }
                 Poll::Pending
@@ -877,18 +908,18 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
         match outcome {
             PeekOutcome::Eos => {
                 self.rx_state.with_mut(|s| {
-                    if let Some(stream) = s.streams.get_mut(&source) {
+                    if let Some(stream) = s.streams.get_mut(&connection) {
                         stream.eos_observed = true;
                     }
                 });
-                Ok((source, None))
+                Ok((connection, None))
             }
             PeekOutcome::Data => {
                 let ret = self.rx_state.with_mut(|s| {
-                    let stream = s.streams.get_mut(&source).unwrap();
+                    let stream = s.streams.get_mut(&connection).unwrap();
                     stream.machine.consume_message(f).unwrap()
                 });
-                Ok((source, Some(ret)))
+                Ok((connection, Some(ret)))
             }
         }
     }
@@ -904,7 +935,9 @@ enum PeekOutcome {
 /// receiver state machine — i.e. expected_seq has advanced strictly
 /// past the recorded `eos_seq`.
 fn eos_reached<R: ReceiverBackend>(stream: &StreamState<R>) -> bool {
-    let Some(eos) = stream.eos_seq else { return false };
+    let Some(eos) = stream.eos_seq else {
+        return false;
+    };
     seq_strictly_past(stream.machine.expected_seq().value(), eos.value())
 }
 
