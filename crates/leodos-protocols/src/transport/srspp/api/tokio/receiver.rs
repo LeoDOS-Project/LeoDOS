@@ -65,6 +65,8 @@ pub struct SrsppReceiver<
     recv_buffer: [u8; MTU],
     /// Buffer for building outgoing ACK packets.
     ack_buffer: [u8; 32],
+    /// Address of the sender accepted for this connection.
+    sender_address: Option<Address>,
     /// Connection identifier copied from the first accepted packet.
     connection_id: Option<u8>,
 }
@@ -82,10 +84,26 @@ impl<
         link: L,
         ticks_per_sec: u32,
     ) -> Self {
+        let ack_state = AckState::new(&config, remote_address);
+        Self::new_inner(config, link, ticks_per_sec, ack_state, Some(remote_address))
+    }
+
+    /// Creates a receiver that binds to the sender of the first packet.
+    pub fn accept_any_sender(config: ReceiverConfig, link: L, ticks_per_sec: u32) -> Self {
+        let ack_state = AckState::unbound(&config);
+        Self::new_inner(config, link, ticks_per_sec, ack_state, None)
+    }
+
+    fn new_inner(
+        config: ReceiverConfig,
+        link: L,
+        ticks_per_sec: u32,
+        ack_state: AckState,
+        sender_address: Option<Address>,
+    ) -> Self {
         let local_address = config.local_address;
         let apid = config.apid;
         let function_code = config.function_code;
-        let ack_state = AckState::new(&config, remote_address);
         Self {
             link,
             local_address,
@@ -100,6 +118,7 @@ impl<
             eos_observed: false,
             recv_buffer: [0u8; MTU],
             ack_buffer: [0u8; 32],
+            sender_address,
             connection_id: None,
         }
     }
@@ -249,14 +268,11 @@ impl<
             SrsppType::Data => {
                 let data = SrsppDataPacket::parse(packet)
                     .map_err(|e| SrsppError::PacketError(format!("{:?}", e)))?;
+                let source_address = data.srspp_header.source_address();
                 let connection_id = data.srspp_header.connection_id();
-                if self
-                    .connection_id
-                    .is_some_and(|expected| expected != connection_id)
-                {
+                if !self.accept_connection(source_address, connection_id) {
                     return Ok(());
                 }
-                self.connection_id = Some(connection_id);
 
                 let outcome = self.machine.handle_data(
                     data.primary.sequence_count(),
@@ -280,14 +296,11 @@ impl<
                 // eos_reached and never as a 0-byte Data event.
                 let eos = SrsppEosPacket::parse(packet)
                     .map_err(|e| SrsppError::PacketError(format!("{:?}", e)))?;
+                let source_address = eos.srspp_header.source_address();
                 let connection_id = eos.srspp_header.connection_id();
-                if self
-                    .connection_id
-                    .is_some_and(|expected| expected != connection_id)
-                {
+                if !self.accept_connection(source_address, connection_id) {
                     return Ok(());
                 }
-                self.connection_id = Some(connection_id);
 
                 let seq = eos.primary.sequence_count();
                 if self.eos_seq.is_none() {
@@ -321,6 +334,25 @@ impl<
         }
 
         Ok(())
+    }
+
+    fn accept_connection(&mut self, source_address: Address, connection_id: u8) -> bool {
+        if self
+            .sender_address
+            .is_some_and(|expected| expected != source_address)
+            || self
+                .connection_id
+                .is_some_and(|expected| expected != connection_id)
+        {
+            return false;
+        }
+
+        if self.sender_address.is_none() {
+            self.sender_address = Some(source_address);
+            self.ack_state.bind_remote(source_address);
+        }
+        self.connection_id = Some(connection_id);
+        true
     }
 
     /// Fires when the delayed ACK timer expires and sends an ACK.

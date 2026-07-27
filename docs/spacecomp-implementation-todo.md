@@ -39,6 +39,7 @@ result there directly. End-to-end regression coverage remains to be added.
 - [x] Pass the submitting ground address into plan assignment and send the
   reducer output directly to that address.
 - [x] Remove the coordinator's result relay after direct routing is in place.
+- [x] Return result acknowledgments to the Reducer that sent the result.
 - [ ] Test direct result delivery for both reducer-placement policies.
 
 ## Assignment Readiness

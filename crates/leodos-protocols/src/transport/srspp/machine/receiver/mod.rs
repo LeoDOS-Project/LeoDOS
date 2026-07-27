@@ -108,7 +108,7 @@ pub type ReceiverMachine<const WIN: usize, const BUF: usize, const REASM: usize>
 /// ACK and timer state, driven by `DataOutcome`/`GapOutcome` from a backend.
 pub struct AckState {
     /// Address of the remote sender (ACK destination).
-    remote_address: Address,
+    remote_address: Option<Address>,
     /// If true, send ACKs immediately; otherwise use delayed ACKs.
     immediate_ack: bool,
     /// Delayed ACK timer duration in ticks.
@@ -125,7 +125,7 @@ impl AckState {
     /// Create ACK state for a stream from receiver config and remote address.
     pub fn new(config: &ReceiverConfig, remote_address: Address) -> Self {
         Self {
-            remote_address,
+            remote_address: Some(remote_address),
             immediate_ack: config.immediate_ack,
             ack_delay_ticks: config.ack_delay_ticks,
             progress_timeout_ticks: config.progress_timeout_ticks,
@@ -134,14 +134,33 @@ impl AckState {
         }
     }
 
+    /// Creates ACK state that will be bound when the first packet arrives.
+    #[cfg(feature = "tokio")]
+    pub(crate) fn unbound(config: &ReceiverConfig) -> Self {
+        Self {
+            remote_address: None,
+            immediate_ack: config.immediate_ack,
+            ack_delay_ticks: config.ack_delay_ticks,
+            progress_timeout_ticks: config.progress_timeout_ticks,
+            ack_pending: false,
+            ack_timer_running: false,
+        }
+    }
+
+    /// Sets the sender to which acknowledgments are returned.
+    #[cfg(feature = "tokio")]
+    pub(crate) fn bind_remote(&mut self, remote_address: Address) {
+        self.remote_address = Some(remote_address);
+    }
+
     fn emit_ack(&mut self, seq: SequenceCount, bitmap: u16) -> HandleResult {
         let cumulative = seq.value().wrapping_sub(1) & SequenceCount::MAX;
         let ack_timer = self.ack_timer_running.then(|| TimerAction::Stop);
         self.ack_timer_running = false;
         self.ack_pending = false;
         HandleResult {
-            ack: Some(AckInfo {
-                destination: self.remote_address,
+            ack: self.remote_address.map(|destination| AckInfo {
+                destination,
                 cumulative_ack: SequenceCount::from(cumulative),
                 selective_bitmap: bitmap,
             }),

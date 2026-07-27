@@ -426,7 +426,7 @@ pub async fn wordcount_via_gateway(
         _,
         ReceiverMachine<SRSPP_WIN, SRSPP_BUF_SIZE, RX_REASM_BUF>,
         SRSPP_MTU,
-    > = SrsppReceiver::new(receiver_config, target, receiver_link, SRSPP_TICKS_PER_SEC);
+    > = SrsppReceiver::accept_any_sender(receiver_config, receiver_link, SRSPP_TICKS_PER_SEC);
 
     let job_id = 1u16;
     let job = Job::builder()
