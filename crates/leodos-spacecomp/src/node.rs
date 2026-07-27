@@ -16,10 +16,9 @@ use crate::job::Job;
 use crate::packet::AssignCollectorPayload;
 use crate::packet::AssignMapperPayload;
 use crate::packet::AssignReducerPayload;
-use crate::packet::Channel;
-use crate::packet::OpCode;
 use crate::packet::ParseError;
 use crate::packet::SpaceCompMessage;
+use crate::packet::SpaceCompMessageType;
 use crate::transport::AnySpaceCompTx;
 use crate::transport::LocalMessage;
 use crate::transport::LocalSpaceCompTx;
@@ -100,7 +99,7 @@ struct SubmitterState {
 struct StreamContext {
     source: Address,
     job_id: u16,
-    channel: Channel,
+    data_type: SpaceCompMessageType,
 }
 
 /// A SpaceCoMP node that handles SRSPP transport,
@@ -141,9 +140,9 @@ pub trait SpaceComp {
 impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
     /// Starts the node with default SRSPP buffer sizes.
     ///
-    /// Takes ownership of `pool` — the cFE memory pool used for
-    /// SRSPP buffers (sender data, driver tx, driver recv). The
-    /// pool's lifetime is tied to this call, which never returns.
+    /// Takes ownership of `pool` -- the cFE memory pool used for
+    /// SRSPP buffers. The pool's lifetime is tied to this call,
+    /// which never returns.
     pub fn start<A: SpaceComp>(self, pool: MemPool) -> !
     where
         F: FnOnce() -> Result<A, SpaceCompError>,
@@ -269,10 +268,12 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 continue;
                             };
                             let ctx = streams.swap_remove(idx);
+                            let Some(done_type) = ctx.data_type.completion_type() else {
+                                continue;
+                            };
                             let m = SpaceCompMessage::builder()
                                 .buffer(&mut recv_buf)
-                                .op_code(OpCode::PhaseDone)
-                                .channel(ctx.channel)
+                                .message_type(done_type)
                                 .job_id(ctx.job_id)
                                 .payload_len(0)
                                 .build()?;
@@ -288,28 +289,33 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                 let Ok(msg) = SpaceCompMessage::parse(&recv_buf[..len]) else {
                     continue;
                 };
-                let Ok(op) = msg.op_code() else { continue };
-                let Ok(channel) = msg.channel() else { continue };
+                let Ok(message_type) = msg.message_type() else {
+                    continue;
+                };
                 let job_id = msg.job_id();
 
-                if !from_local && matches!(op, OpCode::DataChunk | OpCode::JobResult) {
+                if !from_local
+                    && matches!(
+                        message_type,
+                        SpaceCompMessageType::CollectData
+                            | SpaceCompMessageType::MapData
+                            | SpaceCompMessageType::JobResult
+                    )
+                {
                     if let Some(ctx) = streams.iter_mut().find(|s| s.source == source) {
                         ctx.job_id = job_id;
-                        ctx.channel = channel;
+                        ctx.data_type = message_type;
                     } else {
                         let _ = streams.push(StreamContext {
                             source,
                             job_id,
-                            channel,
+                            data_type: message_type,
                         });
                     }
                 }
 
-                let result = match op {
-                    OpCode::SubmitJob => {
-                        if channel != Channel::Control {
-                            continue;
-                        }
+                let result = match message_type {
+                    SpaceCompMessageType::SubmitJob => {
                         let job: Job = match msg.parse_payload(ParseError::SubmitJob) {
                             Ok(j) => j,
                             Err(e) => {
@@ -341,10 +347,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                         )
                         .await
                     }
-                    OpCode::AssignCollector => {
-                        if channel != Channel::Control {
-                            continue;
-                        }
+                    SpaceCompMessageType::AssignCollector => {
                         let p: AssignCollectorPayload =
                             match msg.parse_payload(ParseError::AssignCollector) {
                                 Ok(p) => p,
@@ -360,8 +363,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 address,
                                 job_id,
                                 p.partition_id(),
-                                Channel::CollectToMap,
-                                OpCode::DataChunk,
+                                SpaceCompMessageType::CollectData,
                             ))
                         } else {
                             let mapper_tx = match endpoint.sender(mapper_addr) {
@@ -375,8 +377,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 mapper_tx,
                                 job_id,
                                 p.partition_id(),
-                                Channel::CollectToMap,
-                                OpCode::DataChunk,
+                                SpaceCompMessageType::CollectData,
                             ))
                         };
                         let result = app.collect(&mut stx).await;
@@ -385,10 +386,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                         }
                         result
                     }
-                    OpCode::AssignMapper => {
-                        if channel != Channel::Control {
-                            continue;
-                        }
+                    SpaceCompMessageType::AssignMapper => {
                         let p: AssignMapperPayload =
                             match msg.parse_payload(ParseError::AssignMapper) {
                                 Ok(p) => p,
@@ -415,10 +413,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                         }
                         Ok(())
                     }
-                    OpCode::AssignReducer => {
-                        if channel != Channel::Control {
-                            continue;
-                        }
+                    SpaceCompMessageType::AssignReducer => {
                         let p: AssignReducerPayload =
                             match msg.parse_payload(ParseError::AssignReducer) {
                                 Ok(p) => p,
@@ -447,30 +442,81 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                         }
                         Ok(())
                     }
-                    OpCode::DataChunk => match channel {
-                        Channel::CollectToMap => {
-                            let Some(reducer_addr) = mappers
-                                .iter()
-                                .find(|s| s.job_id == job_id)
-                                .map(|s| s.reducer_addr)
-                            else {
-                                log!("DataChunk: missing mapper state")?;
-                                continue;
+                    SpaceCompMessageType::CollectData => {
+                        let Some(reducer_addr) = mappers
+                            .iter()
+                            .find(|s| s.job_id == job_id)
+                            .map(|s| s.reducer_addr)
+                        else {
+                            log!("CollectData: missing mapper state")?;
+                            continue;
+                        };
+                        let mut stx = if reducer_addr == address {
+                            AnySpaceCompTx::Local(LocalSpaceCompTx::new(
+                                &mut local_messages,
+                                address,
+                                job_id,
+                                0,
+                                SpaceCompMessageType::MapData,
+                            ))
+                        } else {
+                            let reducer_tx = match endpoint.sender(reducer_addr) {
+                                Ok(s) => s,
+                                Err(_) => {
+                                    log!("CollectData: mapper sender allocation failed")?;
+                                    continue;
+                                }
                             };
+                            AnySpaceCompTx::Remote(SpaceCompTx::new(
+                                reducer_tx,
+                                job_id,
+                                0,
+                                SpaceCompMessageType::MapData,
+                            ))
+                        };
+                        let result = app.map(msg.payload(), &mut stx).await;
+                        if result.is_ok() {
+                            stx.flush().await?;
+                        }
+                        result
+                    }
+                    SpaceCompMessageType::MapData => {
+                        let Some(state) = reducers.iter_mut().find(|s| s.job_id == job_id) else {
+                            log!("MapData: missing reducer state")?;
+                            continue;
+                        };
+                        let chunk = QueuedChunk::new(msg.payload())?;
+                        if state.chunks.push(chunk).is_err() {
+                            Err(SpaceCompError::QueueFull)
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    SpaceCompMessageType::CollectDone => {
+                        let Some(idx) = mappers.iter().position(|s| s.job_id == job_id) else {
+                            log!("CollectDone: missing mapper state")?;
+                            continue;
+                        };
+                        let state = &mut mappers[idx];
+                        state.done_count = state.done_count.saturating_add(1);
+                        if state.done_count < state.expected_done {
+                            Ok(())
+                        } else {
+                            let reducer_addr = state.reducer_addr;
+                            let _ = mappers.swap_remove(idx);
                             let mut stx = if reducer_addr == address {
                                 AnySpaceCompTx::Local(LocalSpaceCompTx::new(
                                     &mut local_messages,
                                     address,
                                     job_id,
                                     0,
-                                    Channel::MapToReduce,
-                                    OpCode::DataChunk,
+                                    SpaceCompMessageType::MapData,
                                 ))
                             } else {
                                 let reducer_tx = match endpoint.sender(reducer_addr) {
                                     Ok(s) => s,
                                     Err(_) => {
-                                        log!("DataChunk: mapper sender allocation failed")?;
+                                        log!("CollectDone: mapper sender allocation failed")?;
                                         continue;
                                     }
                                 };
@@ -478,150 +524,81 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                     reducer_tx,
                                     job_id,
                                     0,
-                                    Channel::MapToReduce,
-                                    OpCode::DataChunk,
+                                    SpaceCompMessageType::MapData,
                                 ))
                             };
-                            let result = app.map(msg.payload(), &mut stx).await;
-                            if result.is_ok() {
-                                stx.flush().await?;
-                            }
-                            result
+                            stx.done().await
                         }
-                        Channel::MapToReduce => {
-                            let Some(state) = reducers.iter_mut().find(|s| s.job_id == job_id)
-                            else {
-                                log!("DataChunk: missing reducer state")?;
-                                continue;
-                            };
-                            let chunk = QueuedChunk::new(msg.payload())?;
-                            if state.chunks.push(chunk).is_err() {
-                                Err(SpaceCompError::QueueFull)
+                    }
+                    SpaceCompMessageType::MapDone => {
+                        let Some(idx) = reducers.iter().position(|s| s.job_id == job_id) else {
+                            log!("MapDone: missing reducer state")?;
+                            continue;
+                        };
+                        let state = &mut reducers[idx];
+                        state.done_count = state.done_count.saturating_add(1);
+                        if state.done_count < state.expected_done {
+                            Ok(())
+                        } else {
+                            let state = reducers.swap_remove(idx);
+                            let srx = QueueRx::new(state.chunks);
+                            let mut stx = if state.los_addr == address {
+                                AnySpaceCompTx::Local(LocalSpaceCompTx::new(
+                                    &mut local_messages,
+                                    address,
+                                    job_id,
+                                    0,
+                                    SpaceCompMessageType::JobResult,
+                                ))
                             } else {
-                                Ok(())
-                            }
-                        }
-                        Channel::Control | Channel::Result => continue,
-                    },
-                    OpCode::PhaseDone => match channel {
-                        Channel::CollectToMap => {
-                            let Some(idx) = mappers.iter().position(|s| s.job_id == job_id) else {
-                                log!("PhaseDone: missing mapper state")?;
-                                continue;
-                            };
-                            let state = &mut mappers[idx];
-                            state.done_count = state.done_count.saturating_add(1);
-                            if state.done_count < state.expected_done {
-                                Ok(())
-                            } else {
-                                let reducer_addr = state.reducer_addr;
-                                let _ = mappers.swap_remove(idx);
-                                let mut stx = if reducer_addr == address {
-                                    AnySpaceCompTx::Local(LocalSpaceCompTx::new(
-                                        &mut local_messages,
-                                        address,
-                                        job_id,
-                                        0,
-                                        Channel::MapToReduce,
-                                        OpCode::DataChunk,
-                                    ))
-                                } else {
-                                    let reducer_tx = match endpoint.sender(reducer_addr) {
-                                        Ok(s) => s,
-                                        Err(_) => {
-                                            log!("PhaseDone: mapper sender allocation failed")?;
-                                            continue;
-                                        }
-                                    };
-                                    AnySpaceCompTx::Remote(SpaceCompTx::new(
-                                        reducer_tx,
-                                        job_id,
-                                        0,
-                                        Channel::MapToReduce,
-                                        OpCode::DataChunk,
-                                    ))
-                                };
-                                stx.done().await
-                            }
-                        }
-                        Channel::MapToReduce => {
-                            let Some(idx) = reducers.iter().position(|s| s.job_id == job_id) else {
-                                log!("PhaseDone: missing reducer state")?;
-                                continue;
-                            };
-                            let state = &mut reducers[idx];
-                            state.done_count = state.done_count.saturating_add(1);
-                            if state.done_count < state.expected_done {
-                                Ok(())
-                            } else {
-                                let state = reducers.swap_remove(idx);
-                                let srx = QueueRx::new(state.chunks);
-                                let mut stx = if state.los_addr == address {
-                                    AnySpaceCompTx::Local(LocalSpaceCompTx::new(
-                                        &mut local_messages,
-                                        address,
-                                        job_id,
-                                        0,
-                                        Channel::Result,
-                                        OpCode::JobResult,
-                                    ))
-                                } else {
-                                    let los_tx = match endpoint.sender(state.los_addr) {
-                                        Ok(s) => s,
-                                        Err(_) => {
-                                            log!("PhaseDone: reducer sender allocation failed")?;
-                                            continue;
-                                        }
-                                    };
-                                    AnySpaceCompTx::Remote(SpaceCompTx::new(
-                                        los_tx,
-                                        job_id,
-                                        0,
-                                        Channel::Result,
-                                        OpCode::JobResult,
-                                    ))
-                                };
-                                let result = app.reduce(srx, &mut stx).await;
-                                if result.is_ok() {
-                                    stx.done().await?;
-                                }
-                                result
-                            }
-                        }
-                        Channel::Result => {
-                            let Some(idx) = submitters.iter().position(|s| s.job_id == job_id)
-                            else {
-                                log!("PhaseDone: missing submitter state")?;
-                                continue;
-                            };
-                            let return_addr = submitters[idx].addr;
-                            let _ = submitters.swap_remove(idx);
-                            if return_addr == source {
-                                Ok(())
-                            } else {
-                                let return_tx = match endpoint.sender(return_addr) {
+                                let los_tx = match endpoint.sender(state.los_addr) {
                                     Ok(s) => s,
                                     Err(_) => {
-                                        log!("PhaseDone: result sender allocation failed")?;
+                                        log!("MapDone: reducer sender allocation failed")?;
                                         continue;
                                     }
                                 };
-                                let mut stx = SpaceCompTx::new(
-                                    return_tx,
+                                AnySpaceCompTx::Remote(SpaceCompTx::new(
+                                    los_tx,
                                     job_id,
                                     0,
-                                    Channel::Result,
-                                    OpCode::JobResult,
-                                );
-                                stx.done().await
+                                    SpaceCompMessageType::JobResult,
+                                ))
+                            };
+                            let result = app.reduce(srx, &mut stx).await;
+                            if result.is_ok() {
+                                stx.done().await?;
                             }
+                            result
                         }
-                        Channel::Control => continue,
-                    },
-                    OpCode::JobResult => {
-                        if channel != Channel::Result {
+                    }
+                    SpaceCompMessageType::ResultDone => {
+                        let Some(idx) = submitters.iter().position(|s| s.job_id == job_id) else {
+                            log!("ResultDone: missing submitter state")?;
                             continue;
+                        };
+                        let return_addr = submitters[idx].addr;
+                        let _ = submitters.swap_remove(idx);
+                        if return_addr == source {
+                            Ok(())
+                        } else {
+                            let return_tx = match endpoint.sender(return_addr) {
+                                Ok(s) => s,
+                                Err(_) => {
+                                    log!("ResultDone: result sender allocation failed")?;
+                                    continue;
+                                }
+                            };
+                            let mut stx = SpaceCompTx::new(
+                                return_tx,
+                                job_id,
+                                0,
+                                SpaceCompMessageType::JobResult,
+                            );
+                            stx.done().await
                         }
+                    }
+                    SpaceCompMessageType::JobResult => {
                         log!(
                             "SpaceCoMP result job={} bytes={}",
                             job_id,
@@ -648,8 +625,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 return_tx,
                                 job_id,
                                 0,
-                                Channel::Result,
-                                OpCode::JobResult,
+                                SpaceCompMessageType::JobResult,
                             );
                             stx.send(msg.payload()).await?;
                             stx.flush().await

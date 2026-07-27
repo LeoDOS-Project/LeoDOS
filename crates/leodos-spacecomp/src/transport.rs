@@ -14,9 +14,8 @@ use zerocopy::IntoBytes;
 use zerocopy::KnownLayout;
 
 use crate::bufwriter::BufWriter;
-use crate::packet::Channel;
-use crate::packet::OpCode;
 use crate::packet::SpaceCompMessage;
+use crate::packet::SpaceCompMessageType;
 use crate::reader::RecordIter;
 use crate::SpaceCompError;
 
@@ -57,7 +56,7 @@ impl<T: Tx> Tx for &mut T {
 
 /// Receives data from upstream nodes.
 ///
-/// Filters by job ID and handles PhaseDone counting
+/// Filters by job ID and handles completion counting
 /// internally. Returns `None` when all senders are done.
 pub trait Rx {
     async fn recv(&mut self, buf: &mut [u8]) -> Option<Result<usize, SpaceCompError>>;
@@ -93,8 +92,7 @@ pub struct SpaceCompTx<
     tx: EndpointSender<'a, 'pool, CfsError, P, S, R, WIN, MTU>,
     job_id: u16,
     partition_id: u8,
-    channel: Channel,
-    data_op: OpCode,
+    data_type: SpaceCompMessageType,
     buf: [u8; 512],
 }
 
@@ -114,15 +112,13 @@ impl<
         tx: EndpointSender<'a, 'pool, CfsError, P, S, R, WIN, MTU>,
         job_id: u16,
         partition_id: u8,
-        channel: Channel,
-        data_op: OpCode,
+        data_type: SpaceCompMessageType,
     ) -> Self {
         Self {
             tx,
             job_id,
             partition_id,
-            channel,
-            data_op,
+            data_type,
             buf: [0u8; 512],
         }
     }
@@ -147,8 +143,7 @@ impl<
     async fn send(&mut self, data: &[u8]) -> Result<(), SpaceCompError> {
         let m = SpaceCompMessage::builder()
             .buffer(&mut self.buf)
-            .op_code(self.data_op)
-            .channel(self.channel)
+            .message_type(self.data_type)
             .job_id(self.job_id)
             .payload_len(data.len())
             .build()?;
@@ -201,8 +196,7 @@ pub struct LocalSpaceCompTx<'a, const MAX_MESSAGES: usize, const N: usize> {
     source: Address,
     job_id: u16,
     partition_id: u8,
-    channel: Channel,
-    data_op: OpCode,
+    data_type: SpaceCompMessageType,
     buf: [u8; N],
 }
 
@@ -212,16 +206,14 @@ impl<'a, const MAX_MESSAGES: usize, const N: usize> LocalSpaceCompTx<'a, MAX_MES
         source: Address,
         job_id: u16,
         partition_id: u8,
-        channel: Channel,
-        data_op: OpCode,
+        data_type: SpaceCompMessageType,
     ) -> Self {
         Self {
             queue,
             source,
             job_id,
             partition_id,
-            channel,
-            data_op,
+            data_type,
             buf: [0u8; N],
         }
     }
@@ -230,11 +222,14 @@ impl<'a, const MAX_MESSAGES: usize, const N: usize> LocalSpaceCompTx<'a, MAX_MES
         Ok(())
     }
 
-    fn push(&mut self, op: OpCode, payload: &[u8]) -> Result<(), SpaceCompError> {
+    fn push(
+        &mut self,
+        message_type: SpaceCompMessageType,
+        payload: &[u8],
+    ) -> Result<(), SpaceCompError> {
         let m = SpaceCompMessage::builder()
             .buffer(&mut self.buf)
-            .op_code(op)
-            .channel(self.channel)
+            .message_type(message_type)
             .job_id(self.job_id)
             .payload_len(payload.len())
             .build()?;
@@ -247,11 +242,14 @@ impl<'a, const MAX_MESSAGES: usize, const N: usize> LocalSpaceCompTx<'a, MAX_MES
 
 impl<'a, const MAX_MESSAGES: usize, const N: usize> Tx for LocalSpaceCompTx<'a, MAX_MESSAGES, N> {
     async fn send(&mut self, data: &[u8]) -> Result<(), SpaceCompError> {
-        self.push(self.data_op, data)
+        self.push(self.data_type, data)
     }
 
     async fn done(&mut self) -> Result<(), SpaceCompError> {
-        self.push(OpCode::PhaseDone, &[])
+        let Some(done_type) = self.data_type.completion_type() else {
+            return Err(SpaceCompError::Plan("message type has no completion"));
+        };
+        self.push(done_type, &[])
     }
 
     fn partition_id(&self) -> u8 {
@@ -398,32 +396,24 @@ mod tests {
     fn local_tx_queues_framed_data_and_done() {
         let source = Address::satellite(0, 0);
         let mut queue: Vec<LocalMessage<64>, 4> = Vec::new();
-        let mut tx = LocalSpaceCompTx::new(
-            &mut queue,
-            source,
-            7,
-            2,
-            Channel::CollectToMap,
-            OpCode::DataChunk,
-        );
+        let mut tx =
+            LocalSpaceCompTx::new(&mut queue, source, 7, 2, SpaceCompMessageType::CollectData);
 
         assert_eq!(tx.partition_id(), 2);
-        tx.push(OpCode::DataChunk, b"abc").unwrap();
-        tx.push(OpCode::PhaseDone, &[]).unwrap();
+        tx.push(SpaceCompMessageType::CollectData, b"abc").unwrap();
+        tx.push(SpaceCompMessageType::CollectDone, &[]).unwrap();
         drop(tx);
 
         assert_eq!(queue.len(), 2);
         assert_eq!(queue[0].source, source);
 
         let data = SpaceCompMessage::parse(queue[0].as_slice()).unwrap();
-        assert_eq!(data.op_code(), Ok(OpCode::DataChunk));
-        assert_eq!(data.channel(), Ok(Channel::CollectToMap));
+        assert_eq!(data.message_type(), Ok(SpaceCompMessageType::CollectData));
         assert_eq!(data.job_id(), 7);
         assert_eq!(data.payload(), b"abc");
 
         let done = SpaceCompMessage::parse(queue[1].as_slice()).unwrap();
-        assert_eq!(done.op_code(), Ok(OpCode::PhaseDone));
-        assert_eq!(done.channel(), Ok(Channel::CollectToMap));
+        assert_eq!(done.message_type(), Ok(SpaceCompMessageType::CollectDone));
         assert_eq!(done.job_id(), 7);
         assert!(done.payload().is_empty());
     }

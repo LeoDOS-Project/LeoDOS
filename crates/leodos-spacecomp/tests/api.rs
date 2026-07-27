@@ -8,9 +8,7 @@ use leodos_spacecomp::packet::{
     AssignCollectorPayload, AssignMapperPayload, AssignReducerPayload, BuildError, ParseError,
     SpaceCompHeader, SpaceCompMessage, SpaceCompMessageType,
 };
-use leodos_spacecomp::transport::{
-    LocalMessage, LocalSpaceCompTx, QueueRx, QueuedChunk, Rx, Tx,
-};
+use leodos_spacecomp::transport::{LocalMessage, LocalSpaceCompTx, QueueRx, QueuedChunk, Rx, Tx};
 use leodos_spacecomp::{SpaceCompConfig, SpaceCompError};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
@@ -288,13 +286,17 @@ fn queue_rx_delivers_chunks_and_reports_small_buffers() {
 
 #[test]
 fn queue_rx_can_return_record_batches() {
-    let records = [Pair { left: 8, right: 9 }, Pair { left: 10, right: 11 }];
+    let records = [
+        Pair { left: 8, right: 9 },
+        Pair {
+            left: 10,
+            right: 11,
+        },
+    ];
     let mut chunks: FixedVec<QueuedChunk<8>, 1> = FixedVec::new();
-    assert!(
-        chunks
-            .push(QueuedChunk::new(records.as_bytes()).unwrap())
-            .is_ok()
-    );
+    assert!(chunks
+        .push(QueuedChunk::new(records.as_bytes()).unwrap())
+        .is_ok());
 
     let mut rx = QueueRx::<1, 8>::new(chunks);
     let mut buf = [0u8; 8];

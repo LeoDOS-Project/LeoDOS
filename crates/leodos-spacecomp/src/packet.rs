@@ -16,10 +16,10 @@ use zerocopy::Unaligned;
 use leodos_protocols::network::isl::address::Address;
 use leodos_protocols::network::isl::address::RawAddress;
 
-/// Payload for [`OpCode::SubmitJob`].
+/// Payload for [`SpaceCompMessageType::SubmitJob`].
 pub type SubmitJobPayload = crate::job::Job;
 
-/// Operation codes for the SpaceCoMP MapReduce protocol.
+/// Message types for the SpaceCoMP MapReduce protocol.
 ///
 /// A job proceeds in phases: the coordinator assigns roles to
 /// satellites, collectors send data chunks to mappers, mappers
@@ -33,13 +33,13 @@ pub type SubmitJobPayload = crate::job::Job;
 ///      ├─ AssignMapper ───────────┼───────────────►│               │
 ///      ├─ AssignReducer ──────────┼───────────────►┼──────────────►│
 ///      │                          │                │               │
-///      │                          ├─ DataChunk ───►│               │
-///      │                          │                ├─ DataChunk ──►│
+///      │                          ├─ CollectData ─►│               │
+///      │                          │                ├─ MapData ───►│
 ///      │◄─────────────────────────┼── JobResult ───┼───────────────┤
 /// ```
 #[repr(u8)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum OpCode {
+pub enum SpaceCompMessageType {
     /// Ground station submits a new MapReduce job to the coordinator.
     SubmitJob = 0x00,
     /// Coordinator assigns the collector role to a satellite.
@@ -48,15 +48,33 @@ pub enum OpCode {
     AssignMapper = 0x02,
     /// Coordinator assigns the reducer role to a satellite.
     AssignReducer = 0x03,
-    /// A satellite reports that its processing phase is complete.
-    PhaseDone = 0x04,
-    /// The reducer sends the final result back to the coordinator.
-    JobResult = 0x05,
-    /// A data chunk transferred between processing phases.
-    DataChunk = 0x10,
+    /// Collector output consumed by mapper roles.
+    CollectData = 0x10,
+    /// Mapper output consumed by reducer roles.
+    MapData = 0x11,
+    /// All collector output for a mapper has been sent.
+    CollectDone = 0x20,
+    /// All mapper output for a reducer has been sent.
+    MapDone = 0x21,
+    /// The reducer result stream has completed.
+    ResultDone = 0x22,
+    /// Reducer output returned to the coordinator or ground path.
+    JobResult = 0x30,
 }
 
-impl TryFrom<u8> for OpCode {
+impl SpaceCompMessageType {
+    /// Returns the completion message corresponding to a data message type.
+    pub fn completion_type(self) -> Option<Self> {
+        match self {
+            Self::CollectData => Some(Self::CollectDone),
+            Self::MapData => Some(Self::MapDone),
+            Self::JobResult => Some(Self::ResultDone),
+            _ => None,
+        }
+    }
+}
+
+impl TryFrom<u8> for SpaceCompMessageType {
     type Error = ();
     fn try_from(value: u8) -> Result<Self, Self::Error> {
         match value {
@@ -64,39 +82,12 @@ impl TryFrom<u8> for OpCode {
             0x01 => Ok(Self::AssignCollector),
             0x02 => Ok(Self::AssignMapper),
             0x03 => Ok(Self::AssignReducer),
-            0x04 => Ok(Self::PhaseDone),
-            0x05 => Ok(Self::JobResult),
-            0x10 => Ok(Self::DataChunk),
-            _ => Err(()),
-        }
-    }
-}
-
-/// Logical SpaceCoMP traffic channel.
-///
-/// SRSPP only demuxes by remote source address. This field lets
-/// SpaceCoMP demux by workflow phase without changing SRSPP.
-#[repr(u8)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum Channel {
-    /// Job submission and role assignment messages.
-    Control = 0x00,
-    /// Collector output consumed by mapper roles.
-    CollectToMap = 0x01,
-    /// Mapper output consumed by reducer roles.
-    MapToReduce = 0x02,
-    /// Reducer output returned to the coordinator or ground path.
-    Result = 0x03,
-}
-
-impl TryFrom<u8> for Channel {
-    type Error = ();
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        match value {
-            0x00 => Ok(Self::Control),
-            0x01 => Ok(Self::CollectToMap),
-            0x02 => Ok(Self::MapToReduce),
-            0x03 => Ok(Self::Result),
+            0x10 => Ok(Self::CollectData),
+            0x11 => Ok(Self::MapData),
+            0x20 => Ok(Self::CollectDone),
+            0x21 => Ok(Self::MapDone),
+            0x22 => Ok(Self::ResultDone),
+            0x30 => Ok(Self::JobResult),
             _ => Err(()),
         }
     }
@@ -113,7 +104,7 @@ impl TryFrom<u8> for Channel {
 /// +------------------------------------+---------+
 /// | Field Name                         | Size    |
 /// +------------------------------------+---------+
-/// | OpCode                             | 8 bits  |
+/// | Message type                       | 8 bits  |
 /// | Reserved                           | 8 bits  |
 /// | Job ID                             | 16 bits |
 /// | -- Payload (Variable) ------------ | ------- |
@@ -166,16 +157,11 @@ impl SpaceCompMessage {
         Self::ref_from_bytes(bytes).map_err(|_| ParseError::Message)
     }
 
-    /// Returns the operation code from the header.
-    pub fn op_code(&self) -> Result<OpCode, ParseError> {
-        self.header.op_code().map_err(|_| ParseError::InvalidOpCode)
-    }
-
-    /// Returns the logical SpaceCoMP traffic channel.
-    pub fn channel(&self) -> Result<Channel, ParseError> {
+    /// Returns the message type from the header.
+    pub fn message_type(&self) -> Result<SpaceCompMessageType, ParseError> {
         self.header
-            .channel()
-            .map_err(|_| ParseError::InvalidChannel)
+            .message_type()
+            .map_err(|_| ParseError::InvalidMessageType)
     }
 
     /// Returns the job identifier from the header.
@@ -229,14 +215,13 @@ impl SpaceCompMessage {
     /// into the payload, avoiding an extra copy.
     pub fn new<'a>(
         buffer: &'a mut [u8],
-        op_code: OpCode,
-        #[builder(default = Channel::Control)] channel: Channel,
+        message_type: SpaceCompMessageType,
         job_id: u16,
         payload_len: usize,
     ) -> Result<&'a mut SpaceCompMessage, BuildError> {
         let (msg, _) = Self::mut_from_prefix_with_elems(buffer, payload_len)
             .map_err(|_| BuildError::BufferTooSmall)?;
-        msg.header = SpaceCompHeader::new(op_code, channel, job_id);
+        msg.header = SpaceCompHeader::new(message_type, job_id);
         Ok(msg)
     }
 }
@@ -247,7 +232,7 @@ impl SpaceCompMessage {
 /// +------------------------------------+---------+
 /// | Field Name                         | Size    |
 /// +------------------------------------+---------+
-/// | OpCode                             | 8 bits  |
+/// | Message type                       | 8 bits  |
 /// | Reserved                           | 8 bits  |
 /// | Job ID                             | 16 bits |
 /// +------------------------------------+---------+
@@ -255,39 +240,34 @@ impl SpaceCompMessage {
 #[repr(C)]
 #[derive(Debug, FromBytes, IntoBytes, Unaligned, KnownLayout, Immutable, Clone, Copy)]
 pub struct SpaceCompHeader {
-    op_code: u8,
-    channel: u8,
+    message_type: u8,
+    reserved: u8,
     job_id: U16,
 }
 
 impl SpaceCompHeader {
-    /// Creates a new SpaceCoMP header with the given opcode and job ID.
-    pub fn new(op_code: OpCode, channel: Channel, job_id: u16) -> Self {
+    /// Creates a new SpaceCoMP header with the given message type and job ID.
+    pub fn new(message_type: SpaceCompMessageType, job_id: u16) -> Self {
         Self {
-            op_code: op_code as u8,
-            channel: channel as u8,
+            message_type: message_type as u8,
+            reserved: 0,
             job_id: U16::new(job_id),
         }
     }
 
-    /// Returns the operation code from the header.
-    pub fn op_code(&self) -> Result<OpCode, ()> {
-        self.op_code.try_into()
+    /// Returns the message type from the header.
+    pub fn message_type(&self) -> Result<SpaceCompMessageType, ()> {
+        self.message_type.try_into()
     }
 
-    /// Sets the operation code in the header.
-    pub fn set_op_code(&mut self, op_code: OpCode) {
-        self.op_code = op_code as u8;
+    /// Sets the message type in the header.
+    pub fn set_message_type(&mut self, message_type: SpaceCompMessageType) {
+        self.message_type = message_type as u8;
     }
 
-    /// Returns the logical traffic channel from the header.
-    pub fn channel(&self) -> Result<Channel, ()> {
-        self.channel.try_into()
-    }
-
-    /// Sets the logical traffic channel in the header.
-    pub fn set_channel(&mut self, channel: Channel) {
-        self.channel = channel as u8;
+    /// Returns the reserved byte.
+    pub fn reserved(&self) -> u8 {
+        self.reserved
     }
 
     /// Returns the job identifier from the header.
@@ -301,7 +281,7 @@ impl SpaceCompHeader {
     }
 }
 
-/// Payload for [`OpCode::AssignCollector`].
+/// Payload for [`SpaceCompMessageType::AssignCollector`].
 #[repr(C)]
 #[derive(Debug, FromBytes, IntoBytes, Unaligned, KnownLayout, Immutable, Clone, Copy)]
 pub struct AssignCollectorPayload {
@@ -330,7 +310,7 @@ impl AssignCollectorPayload {
     }
 }
 
-/// Payload for [`OpCode::AssignMapper`].
+/// Payload for [`SpaceCompMessageType::AssignMapper`].
 #[repr(C)]
 #[derive(Debug, FromBytes, IntoBytes, Unaligned, KnownLayout, Immutable, Clone, Copy)]
 pub struct AssignMapperPayload {
@@ -359,7 +339,7 @@ impl AssignMapperPayload {
     }
 }
 
-/// Payload for [`OpCode::AssignReducer`].
+/// Payload for [`SpaceCompMessageType::AssignReducer`].
 #[repr(C)]
 #[derive(Debug, FromBytes, IntoBytes, Unaligned, KnownLayout, Immutable, Clone, Copy)]
 pub struct AssignReducerPayload {
@@ -394,12 +374,9 @@ pub enum ParseError {
     /// The byte slice is not a valid [`SpaceCompMessage`].
     #[error("invalid message")]
     Message,
-    /// The opcode byte does not map to a known [`OpCode`].
-    #[error("invalid opcode")]
-    InvalidOpCode,
-    /// The message channel is unknown.
-    #[error("invalid channel")]
-    InvalidChannel,
+    /// The message type byte does not map to a known [`SpaceCompMessageType`].
+    #[error("invalid message type")]
+    InvalidMessageType,
     /// The payload is not a valid [`Job`].
     #[error("invalid submit job")]
     SubmitJob,
@@ -423,8 +400,7 @@ impl ParseError {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Message => "invalid message",
-            Self::InvalidOpCode => "invalid opcode",
-            Self::InvalidChannel => "invalid channel",
+            Self::InvalidMessageType => "invalid message type",
             Self::SubmitJob => "invalid submit job",
             Self::AssignCollector => "invalid collector assignment",
             Self::AssignMapper => "invalid mapper assignment",
@@ -462,11 +438,13 @@ mod tests {
 
     #[test]
     fn test_message_roundtrip() {
+        assert_eq!(SpaceCompMessage::HEADER_SIZE, 4);
+
         let payload_len = size_of::<AssignCollectorPayload>();
         let total = SpaceCompMessage::HEADER_SIZE + payload_len;
         let mut buf = [0u8; 32];
 
-        let hdr = SpaceCompHeader::new(OpCode::AssignCollector, Channel::Control, 0x1234);
+        let hdr = SpaceCompHeader::new(SpaceCompMessageType::AssignCollector, 0x1234);
         buf[..SpaceCompMessage::HEADER_SIZE].copy_from_slice(hdr.as_bytes());
 
         let assign = AssignCollectorPayload::builder()
@@ -476,8 +454,10 @@ mod tests {
         buf[SpaceCompMessage::HEADER_SIZE..total].copy_from_slice(assign.as_bytes());
 
         let msg = SpaceCompMessage::parse(&buf[..total]).unwrap();
-        assert_eq!(msg.op_code(), Ok(OpCode::AssignCollector));
-        assert_eq!(msg.channel(), Ok(Channel::Control));
+        assert_eq!(
+            msg.message_type(),
+            Ok(SpaceCompMessageType::AssignCollector)
+        );
         assert_eq!(msg.job_id(), 0x1234);
 
         let parsed_payload =
@@ -486,18 +466,21 @@ mod tests {
     }
 
     #[test]
-    fn test_all_opcodes_roundtrip() {
+    fn test_all_message_types_roundtrip() {
         for code in [
-            OpCode::SubmitJob,
-            OpCode::AssignCollector,
-            OpCode::AssignMapper,
-            OpCode::AssignReducer,
-            OpCode::PhaseDone,
-            OpCode::JobResult,
-            OpCode::DataChunk,
+            SpaceCompMessageType::SubmitJob,
+            SpaceCompMessageType::AssignCollector,
+            SpaceCompMessageType::AssignMapper,
+            SpaceCompMessageType::AssignReducer,
+            SpaceCompMessageType::CollectData,
+            SpaceCompMessageType::MapData,
+            SpaceCompMessageType::CollectDone,
+            SpaceCompMessageType::MapDone,
+            SpaceCompMessageType::ResultDone,
+            SpaceCompMessageType::JobResult,
         ] {
             let val = code as u8;
-            assert_eq!(OpCode::try_from(val), Ok(code));
+            assert_eq!(SpaceCompMessageType::try_from(val), Ok(code));
         }
     }
 }
