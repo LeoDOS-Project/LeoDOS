@@ -41,6 +41,7 @@ use crate::transport::srspp::dtn::NoStore;
 use crate::transport::srspp::dtn::Reachable;
 use crate::transport::srspp::machine::receiver::ReceiverBackend;
 use crate::transport::srspp::machine::receiver::ReceiverConfig;
+use crate::transport::srspp::machine::receiver::ReceiverError;
 use crate::transport::srspp::machine::receiver::ReceiverMachine;
 use crate::transport::srspp::machine::sender::SenderActions;
 use crate::transport::srspp::machine::sender::SenderConfig;
@@ -267,8 +268,7 @@ impl<
         else {
             return Err(EndpointError::NoTxSlots);
         };
-        let connection_id =
-            u8::try_from(connection_id).map_err(|_| EndpointError::NoTxSlots)?;
+        let connection_id = u8::try_from(connection_id).map_err(|_| EndpointError::NoTxSlots)?;
         reset_slot(slot);
         slot.binding.set(Some(TxBinding {
             target,
@@ -488,17 +488,13 @@ impl<
                 };
                 let from = ack.srspp_header.source_address();
                 let connection_id = ack.srspp_header.connection_id();
-                let Some(slot) = self
-                    .tx_slots
-                    .iter()
-                    .find(|slot| {
-                        slot.binding.get()
-                            == Some(TxBinding {
-                                target: from,
-                                connection_id,
-                            })
-                    })
-                else {
+                let Some(slot) = self.tx_slots.iter().find(|slot| {
+                    slot.binding.get()
+                        == Some(TxBinding {
+                            target: from,
+                            connection_id,
+                        })
+                }) else {
                     return Ok(());
                 };
                 process_ack(&slot.state, packet)
@@ -779,8 +775,12 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
                 }
                 for (connection, stream) in s.streams.iter_mut() {
                     if connection.sender() == self.source {
-                        if let Some(kind) = take_recv_event(stream, buf) {
-                            return Poll::Ready(Ok(kind));
+                        match take_recv_event(stream, buf) {
+                            Ok(Some(kind)) => return Poll::Ready(Ok(kind)),
+                            Ok(None) => {}
+                            Err(error) => {
+                                return Poll::Ready(Err(TransportError::Receiver(error)));
+                            }
                         }
                     }
                 }
@@ -817,19 +817,27 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
         let (connection, outcome) = outcome;
         match outcome {
             PeekOutcome::Eos => {
-                self.rx_state.with_mut(|s| {
+                self.rx_state.with_mut(|s| -> Result<(), ReceiverError> {
                     if let Some(stream) = s.streams.get_mut(&connection) {
+                        discard_eos_message(stream)?;
                         stream.eos_observed = true;
                     }
-                });
+                    Ok(())
+                })?;
                 Ok(None)
             }
             PeekOutcome::Data => {
-                let ret = self.rx_state.with_mut(|s| {
-                    let stream = s.streams.get_mut(&connection).unwrap();
-                    stream.machine.consume_message(f).unwrap()
-                });
-                Ok(Some(ret))
+                let ret = self
+                    .rx_state
+                    .with_mut(|s| -> Result<Option<Ret>, ReceiverError> {
+                        let stream = s.streams.get_mut(&connection).unwrap();
+                        let Some((ret, outcome)) = stream.machine.consume_message(f)? else {
+                            return Ok(None);
+                        };
+                        apply_consumption_outcome(stream, outcome);
+                        Ok(Some(ret))
+                    })?;
+                Ok(ret)
             }
         }
     }
@@ -869,8 +877,12 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
                     return Poll::Ready(Err(e.clone()));
                 }
                 for (connection, stream) in s.streams.iter_mut() {
-                    if let Some(kind) = take_recv_event(stream, buf) {
-                        return Poll::Ready(Ok((*connection, kind)));
+                    match take_recv_event(stream, buf) {
+                        Ok(Some(kind)) => return Poll::Ready(Ok((*connection, kind))),
+                        Ok(None) => {}
+                        Err(error) => {
+                            return Poll::Ready(Err(TransportError::Receiver(error)));
+                        }
                     }
                 }
                 Poll::Pending
@@ -907,19 +919,27 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
 
         match outcome {
             PeekOutcome::Eos => {
-                self.rx_state.with_mut(|s| {
+                self.rx_state.with_mut(|s| -> Result<(), ReceiverError> {
                     if let Some(stream) = s.streams.get_mut(&connection) {
+                        discard_eos_message(stream)?;
                         stream.eos_observed = true;
                     }
-                });
+                    Ok(())
+                })?;
                 Ok((connection, None))
             }
             PeekOutcome::Data => {
-                let ret = self.rx_state.with_mut(|s| {
-                    let stream = s.streams.get_mut(&connection).unwrap();
-                    stream.machine.consume_message(f).unwrap()
-                });
-                Ok((connection, Some(ret)))
+                let ret = self
+                    .rx_state
+                    .with_mut(|s| -> Result<Option<Ret>, ReceiverError> {
+                        let stream = s.streams.get_mut(&connection).unwrap();
+                        let Some((ret, outcome)) = stream.machine.consume_message(f)? else {
+                            return Ok(None);
+                        };
+                        apply_consumption_outcome(stream, outcome);
+                        Ok(Some(ret))
+                    })?;
+                Ok((connection, ret))
             }
         }
     }
@@ -948,6 +968,9 @@ fn eos_reached<R: ReceiverBackend>(stream: &StreamState<R>) -> bool {
 /// payloads, which are valid DATA), `Some(Eos)` once the EOS sequence
 /// has been ACKed and the consumer has not yet observed it, or `None`.
 fn peek_recv_event<R: ReceiverBackend>(stream: &StreamState<R>) -> Option<PeekOutcome> {
+    if pending_eos_message(stream) {
+        return Some(PeekOutcome::Eos);
+    }
     if stream.machine.has_message() {
         return Some(PeekOutcome::Data);
     }
@@ -963,15 +986,51 @@ fn peek_recv_event<R: ReceiverBackend>(stream: &StreamState<R>) -> Option<PeekOu
 fn take_recv_event<R: ReceiverBackend>(
     stream: &mut StreamState<R>,
     buf: &mut [u8],
-) -> Option<RecvKind> {
-    if let Some(msg) = stream.machine.take_message() {
-        let len = msg.len().min(buf.len());
-        buf[..len].copy_from_slice(&msg[..len]);
-        return Some(RecvKind::Data(len));
+) -> Result<Option<RecvKind>, ReceiverError> {
+    if pending_eos_message(stream) {
+        discard_eos_message(stream)?;
+        stream.eos_observed = true;
+        return Ok(Some(RecvKind::Eos));
+    }
+    if stream.machine.has_message() {
+        let Some((len, outcome)) = stream.machine.consume_message(|message| {
+            let len = message.len().min(buf.len());
+            buf[..len].copy_from_slice(&message[..len]);
+            len
+        })?
+        else {
+            return Ok(None);
+        };
+        apply_consumption_outcome(stream, outcome);
+        return Ok(Some(RecvKind::Data(len)));
     }
     if !stream.eos_observed && eos_reached(stream) {
         stream.eos_observed = true;
-        return Some(RecvKind::Eos);
+        return Ok(Some(RecvKind::Eos));
     }
-    None
+    Ok(None)
+}
+
+fn pending_eos_message<R: ReceiverBackend>(stream: &StreamState<R>) -> bool {
+    !stream.eos_observed && stream.machine.message_len() == Some(0) && eos_reached(stream)
+}
+
+fn discard_eos_message<R: ReceiverBackend>(
+    stream: &mut StreamState<R>,
+) -> Result<(), ReceiverError> {
+    if pending_eos_message(stream) {
+        if let Some((_, outcome)) = stream.machine.consume_message(|_| ())? {
+            apply_consumption_outcome(stream, outcome);
+        }
+    }
+    Ok(())
+}
+
+fn apply_consumption_outcome<R: ReceiverBackend>(
+    stream: &mut StreamState<R>,
+    outcome: crate::transport::srspp::machine::receiver::DataOutcome,
+) {
+    if !outcome.has_gap {
+        stream.progress_deadline = None;
+    }
 }

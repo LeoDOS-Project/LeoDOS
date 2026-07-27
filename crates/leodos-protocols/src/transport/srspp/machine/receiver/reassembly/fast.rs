@@ -71,14 +71,13 @@ impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
         let seq_before = self.base.expected_seq_raw();
 
         if distance == 0 {
-            let skip_overwrite = payload.is_empty()
-                && flags == SequenceFlag::Unsegmented
-                && self.complete_message_len.is_some();
-            if !skip_overwrite {
+            if self.complete_message_len.is_none() {
                 self.deliver_packet(flags, payload)?;
+                self.base.advance();
+                self.deliver_buffered()?;
+            } else {
+                self.store_ooo(seq.value(), flags, payload);
             }
-            self.base.advance();
-            self.deliver_buffered()?;
         } else if distance < Self::MAX_AHEAD {
             if !self.base.is_ooo_duplicate(distance) {
                 self.store_ooo(seq.value(), flags, payload);
@@ -88,10 +87,16 @@ impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
 
         let progressed = self.base.expected_seq_raw() != seq_before;
         let has_gap = self.occupied.any();
-        Ok(DataOutcome { progressed, has_gap })
+        Ok(DataOutcome {
+            progressed,
+            has_gap,
+        })
     }
 
     fn skip_gap(&mut self) -> Result<GapOutcome, ReceiverError> {
+        if self.complete_message_len.is_some() {
+            return Ok(GapOutcome { has_gap: true });
+        }
         if self.reassembly_in_progress {
             self.reassembly_len = 0;
             self.reassembly_in_progress = false;
@@ -102,12 +107,6 @@ impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
 
         let has_gap = self.occupied.any();
         Ok(GapOutcome { has_gap })
-    }
-
-    fn take_message(&mut self) -> Option<&[u8]> {
-        self.complete_message_len
-            .take()
-            .map(|len| &self.reassembly[..len])
     }
 
     fn reassembly_data(&self, len: usize) -> &[u8] {
@@ -122,9 +121,23 @@ impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
         self.complete_message_len
     }
 
-    fn consume_message<Ret>(&mut self, f: impl FnOnce(&[u8]) -> Ret) -> Option<Ret> {
-        let len = self.complete_message_len.take()?;
-        Some(f(&self.reassembly[..len]))
+    fn consume_message<Ret>(
+        &mut self,
+        f: impl FnOnce(&[u8]) -> Ret,
+    ) -> Result<Option<(Ret, DataOutcome)>, ReceiverError> {
+        let Some(len) = self.complete_message_len.take() else {
+            return Ok(None);
+        };
+        let result = f(&self.reassembly[..len]);
+        let seq_before = self.base.expected_seq_raw();
+        self.deliver_buffered()?;
+        Ok(Some((
+            result,
+            DataOutcome {
+                progressed: self.base.expected_seq_raw() != seq_before,
+                has_gap: self.occupied.any(),
+            },
+        )))
     }
 
     fn expected_seq(&self) -> SequenceCount {
@@ -161,7 +174,7 @@ impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
     /// Deliver consecutive buffered segments starting from the expected sequence.
     fn deliver_buffered(&mut self) -> Result<(), ReceiverError> {
         let mut temp = [0u8; MTU];
-        loop {
+        while self.complete_message_len.is_none() {
             let seq = self.base.expected_seq_raw();
             let idx = Self::slot_idx(seq);
             if !self.occupied.is_set(idx) {
@@ -172,12 +185,7 @@ impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
             self.occupied.clear(idx);
 
             let len = self.slots.read(idx, &mut temp);
-            let skip_overwrite = len == 0
-                && flags == SequenceFlag::Unsegmented
-                && self.complete_message_len.is_some();
-            if !skip_overwrite {
-                self.deliver_packet(flags, &temp[..len])?;
-            }
+            self.deliver_packet(flags, &temp[..len])?;
             self.base.advance();
         }
         Ok(())

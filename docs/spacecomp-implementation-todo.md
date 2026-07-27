@@ -187,15 +187,14 @@ wrong sequence count.
 
 One SRSPP connection may carry multiple messages. Packets from a later message
 may therefore arrive before the receiving application has consumed an earlier
-completed message. The current receivers retain only one completed message in
-the reassembly buffer. Processing another complete message can overwrite the
-first message before it is consumed.
+completed message. SRSPP retains the completed message and holds later packets
+in the receive window until the application consumes it. Reassembly then
+continues from the retained packets.
 
-- [ ] Retain every completed message until the receiving application consumes
-  it.
-- [ ] Apply backpressure when no storage is available for another completed
-  message instead of acknowledging data that cannot be retained.
-- [ ] Test two messages arriving before the first is consumed, including both
+- [x] Retain a completed message until the receiving application consumes it.
+- [x] Apply backpressure when no storage is available for later packets instead
+  of acknowledging data that cannot be retained.
+- [x] Test two messages arriving before the first is consumed, including both
   unsegmented and segmented messages.
 
 ## Incremental Segmentation

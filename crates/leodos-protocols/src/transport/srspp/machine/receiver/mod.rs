@@ -51,7 +51,7 @@ pub struct HandleResult {
 }
 
 /// Outcome of processing a data packet in the backend.
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub struct DataOutcome {
     /// Whether the expected sequence advanced (gap filled or in-order delivery).
     pub progressed: bool,
@@ -223,16 +223,18 @@ pub trait ReceiverBackend: Sized {
     ) -> Result<DataOutcome, ReceiverError>;
     /// Skip the current gap (advance past missing packets).
     fn skip_gap(&mut self) -> Result<GapOutcome, ReceiverError>;
-    /// Take the complete message.
-    fn take_message(&mut self) -> Option<&[u8]>;
     /// Returns a slice of the reassembly buffer.
     fn reassembly_data(&self, len: usize) -> &[u8];
     /// Check if there's a complete message ready.
     fn has_message(&self) -> bool;
     /// Returns the length of the pending message, if any.
     fn message_len(&self) -> Option<usize>;
-    /// Pass the pending message to `f` and mark it consumed.
-    fn consume_message<Ret>(&mut self, f: impl FnOnce(&[u8]) -> Ret) -> Option<Ret>;
+    /// Pass the pending message to `f`, mark it consumed, and resume
+    /// reassembly from packets that were already stored out of order.
+    fn consume_message<Ret>(
+        &mut self,
+        f: impl FnOnce(&[u8]) -> Ret,
+    ) -> Result<Option<(Ret, DataOutcome)>, ReceiverError>;
     /// Get the current expected sequence number.
     fn expected_seq(&self) -> SequenceCount;
     /// Get the selective ACK bitmap.
@@ -290,6 +292,18 @@ mod tests {
             ack_delay_ticks: 20,
             progress_timeout_ticks: Some(ticks),
         }
+    }
+
+    fn consume_and_compare<R: ReceiverBackend>(rx: &mut R, expected: &[u8]) {
+        let consumed = rx
+            .consume_message(|message| message == expected)
+            .unwrap()
+            .map(|(matches, _)| matches);
+        assert_eq!(consumed, Some(true));
+    }
+
+    fn discard_message<R: ReceiverBackend>(rx: &mut R) {
+        assert!(rx.consume_message(|_| ()).unwrap().is_some());
     }
 
     // ── Generic test functions (all backends) ──
@@ -350,7 +364,7 @@ mod tests {
         )
         .unwrap();
         assert!(rx.has_message());
-        assert_eq!(rx.take_message().unwrap(), &[1, 2, 3, 4, 5]);
+        consume_and_compare(&mut rx, &[1, 2, 3, 4, 5]);
     }
 
     fn test_out_of_order_delivery<R: ReceiverBackend>() {
@@ -372,7 +386,7 @@ mod tests {
         let mut rx = R::new();
         rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[1])
             .unwrap();
-        rx.take_message();
+        discard_message(&mut rx);
         rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[99])
             .unwrap();
         assert!(!rx.has_message());
@@ -382,14 +396,14 @@ mod tests {
         let mut rx = R::new();
         rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[1])
             .unwrap();
-        rx.take_message();
+        discard_message(&mut rx);
         rx.handle_data(SequenceCount::from(2), SequenceFlag::Unsegmented, &[3])
             .unwrap();
         assert!(!rx.has_message());
         rx.skip_gap().unwrap();
         assert_eq!(rx.expected_seq().value(), 3);
         assert!(rx.has_message());
-        assert_eq!(rx.take_message().unwrap(), &[3]);
+        consume_and_compare(&mut rx, &[3]);
     }
 
     fn test_no_progress_timeout_in_reliable_mode<R: ReceiverBackend>() {
@@ -397,7 +411,7 @@ mod tests {
         let mut ack = AckState::new(&make_config(), test_remote_address());
         rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[1])
             .unwrap();
-        rx.take_message();
+        discard_message(&mut rx);
         let outcome = rx
             .handle_data(SequenceCount::from(2), SequenceFlag::Unsegmented, &[3])
             .unwrap();
@@ -420,7 +434,42 @@ mod tests {
             .handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[1])
             .unwrap();
         let r2 = ack.on_data(o2, rx.expected_seq(), rx.recv_bitmap());
-        assert!(matches!(r2.progress_timer, Some(TimerAction::Stop)));
+        assert!(matches!(
+            r2.progress_timer,
+            Some(TimerAction::Start { ticks: 50 })
+        ));
+        let (_, resumed) = rx.consume_message(|_| ()).unwrap().unwrap();
+        assert!(resumed.progressed);
+        assert!(!resumed.has_gap);
+    }
+
+    fn test_completed_message_backpressure<R: ReceiverBackend>() {
+        let mut rx = R::new();
+
+        rx.handle_data(SequenceCount::from(1), SequenceFlag::Unsegmented, &[2])
+            .unwrap();
+        rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[1])
+            .unwrap();
+
+        consume_and_compare(&mut rx, &[1]);
+        assert!(rx.has_message());
+        consume_and_compare(&mut rx, &[2]);
+    }
+
+    fn test_in_order_message_waits_for_consumption<R: ReceiverBackend>() {
+        let mut rx = R::new();
+
+        rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[1])
+            .unwrap();
+        let outcome = rx
+            .handle_data(SequenceCount::from(1), SequenceFlag::Unsegmented, &[2])
+            .unwrap();
+
+        assert!(!outcome.progressed);
+        assert_eq!(rx.expected_seq().value(), 1);
+        consume_and_compare(&mut rx, &[1]);
+        assert!(rx.has_message());
+        consume_and_compare(&mut rx, &[2]);
     }
 
     // ── Segmented tests (Packed + Fast only — Lite tiles at MTU boundaries) ──
@@ -440,7 +489,7 @@ mod tests {
         rx.handle_data(SequenceCount::from(2), SequenceFlag::Last, &[7, 8])
             .unwrap();
         assert!(rx.has_message());
-        assert_eq!(rx.take_message().unwrap(), &[1, 2, 3, 4, 5, 6, 7, 8]);
+        consume_and_compare(&mut rx, &[1, 2, 3, 4, 5, 6, 7, 8]);
     }
 
     fn test_progress_timeout_discards_partial<R: ReceiverBackend>() {
@@ -454,11 +503,26 @@ mod tests {
         assert!(!rx.has_message());
         rx.skip_gap().unwrap();
         assert!(rx.has_message());
-        assert_eq!(rx.take_message().unwrap(), &[10, 11]);
+        consume_and_compare(&mut rx, &[10, 11]);
         rx.handle_data(SequenceCount::from(4), SequenceFlag::Unsegmented, &[20, 21])
             .unwrap();
         assert!(rx.has_message());
-        assert_eq!(rx.take_message().unwrap(), &[20, 21]);
+        consume_and_compare(&mut rx, &[20, 21]);
+    }
+
+    fn test_segmented_message_waits_for_previous_consumption<R: ReceiverBackend>() {
+        let mut rx = R::new();
+
+        rx.handle_data(SequenceCount::from(1), SequenceFlag::First, &[2, 3])
+            .unwrap();
+        rx.handle_data(SequenceCount::from(2), SequenceFlag::Last, &[4, 5])
+            .unwrap();
+        rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[1])
+            .unwrap();
+
+        consume_and_compare(&mut rx, &[1]);
+        assert!(rx.has_message());
+        consume_and_compare(&mut rx, &[2, 3, 4, 5]);
     }
 
     // ── Test instantiation ──
@@ -503,6 +567,14 @@ mod tests {
                 fn progress_timer_resets_on_progress() {
                     test_progress_timer_resets_on_progress::<$ty>()
                 }
+                #[test]
+                fn completed_message_backpressure() {
+                    test_completed_message_backpressure::<$ty>()
+                }
+                #[test]
+                fn in_order_message_waits_for_consumption() {
+                    test_in_order_message_waits_for_consumption::<$ty>()
+                }
             }
         };
     }
@@ -522,6 +594,10 @@ mod tests {
         fn progress_timeout_discards_partial() {
             test_progress_timeout_discards_partial::<PackedReceiver<8, 4096, 8192>>()
         }
+        #[test]
+        fn later_segmented_message_is_retained() {
+            test_segmented_message_waits_for_previous_consumption::<PackedReceiver<8, 4096, 8192>>()
+        }
     }
     mod fast_segmented {
         use super::*;
@@ -533,6 +609,11 @@ mod tests {
         fn progress_timeout_discards_partial() {
             test_progress_timeout_discards_partial::<FastReceiver<8, 512, 8192, 4096>>()
         }
+        #[test]
+        fn later_segmented_message_is_retained() {
+            test_segmented_message_waits_for_previous_consumption::<FastReceiver<8, 512, 8192, 4096>>(
+            )
+        }
     }
 
     // ── Backend-specific standalone tests ──
@@ -542,7 +623,7 @@ mod tests {
         let mut rx: ReceiverMachine<8, 4096, 8192> = ReceiverMachine::new();
         rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[42])
             .unwrap();
-        assert_eq!(rx.take_message().unwrap(), &[42]);
+        consume_and_compare(&mut rx, &[42]);
     }
 
     #[test]
@@ -556,7 +637,7 @@ mod tests {
                 &[i as u8],
             )
             .unwrap();
-            rx.take_message();
+            discard_message(&mut rx);
         }
 
         rx.handle_data(
@@ -565,11 +646,11 @@ mod tests {
             &[0xFF],
         )
         .unwrap();
-        assert_eq!(rx.take_message().unwrap(), &[0xFF]);
+        consume_and_compare(&mut rx, &[0xFF]);
 
         rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[0x00])
             .unwrap();
-        assert_eq!(rx.take_message().unwrap(), &[0x00]);
+        consume_and_compare(&mut rx, &[0x00]);
         assert_eq!(rx.expected_seq().value(), 1);
     }
 
@@ -582,8 +663,8 @@ mod tests {
             .unwrap();
         rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &big)
             .unwrap();
-        rx.take_message();
-        rx.take_message();
+        discard_message(&mut rx);
+        discard_message(&mut rx);
 
         rx.handle_data(SequenceCount::from(3), SequenceFlag::Unsegmented, &big)
             .unwrap();
@@ -613,7 +694,7 @@ mod tests {
         rx.handle_data(SequenceCount::from(1), SequenceFlag::Continuation, b"B")
             .unwrap();
 
-        assert_eq!(rx.take_message(), Some(b"ABCD".as_slice()));
+        consume_and_compare(&mut rx, b"ABCD");
     }
 
     #[test]

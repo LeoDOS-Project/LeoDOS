@@ -207,7 +207,11 @@ where
                 let was_past = seq_strictly_past(before, eos_raw);
                 let now_past = seq_strictly_past(after, eos_raw);
                 if !was_past && now_past && stream.machine.message_len() == Some(0) {
-                    let _ = stream.machine.take_message();
+                    if let Some((_, outcome)) = stream.machine.consume_message(|_| ())? {
+                        if !outcome.has_gap {
+                            stream.progress_deadline = None;
+                        }
+                    }
                 }
             }
 

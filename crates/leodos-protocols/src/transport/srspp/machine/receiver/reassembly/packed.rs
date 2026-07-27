@@ -79,18 +79,13 @@ impl<const WIN: usize, const BUF: usize, const REASM: usize> ReceiverBackend
         let seq_before = self.base.expected_seq_raw();
 
         if distance == 0 {
-            // Empty-payload Unsegmented packet (i.e. an EOS marker
-            // routed through this path) must not clobber a pending
-            // unread message. Advance the seq for ACKing but leave
-            // complete_message_len intact.
-            let skip_overwrite = payload.is_empty()
-                && flags == SequenceFlag::Unsegmented
-                && self.complete_message_len.is_some();
-            if !skip_overwrite {
+            if self.complete_message_len.is_none() {
                 self.deliver_packet(flags, payload)?;
+                self.base.advance();
+                self.deliver_buffered()?;
+            } else {
+                let _ = self.store_ooo(seq.value(), flags, payload);
             }
-            self.base.advance();
-            self.deliver_buffered()?;
         } else if distance < Self::MAX_AHEAD {
             if !self.base.is_ooo_duplicate(distance) {
                 self.store_ooo(seq.value(), flags, payload)?;
@@ -107,6 +102,9 @@ impl<const WIN: usize, const BUF: usize, const REASM: usize> ReceiverBackend
     }
 
     fn skip_gap(&mut self) -> Result<GapOutcome, ReceiverError> {
+        if self.complete_message_len.is_some() {
+            return Ok(GapOutcome { has_gap: true });
+        }
         if self.reassembly_in_progress {
             self.reassembly_len = 0;
             self.reassembly_in_progress = false;
@@ -117,12 +115,6 @@ impl<const WIN: usize, const BUF: usize, const REASM: usize> ReceiverBackend
 
         let has_gap = self.occupied.any();
         Ok(GapOutcome { has_gap })
-    }
-
-    fn take_message(&mut self) -> Option<&[u8]> {
-        self.complete_message_len
-            .take()
-            .map(|len| &self.reassembly[..len])
     }
 
     fn reassembly_data(&self, len: usize) -> &[u8] {
@@ -137,9 +129,23 @@ impl<const WIN: usize, const BUF: usize, const REASM: usize> ReceiverBackend
         self.complete_message_len
     }
 
-    fn consume_message<Ret>(&mut self, f: impl FnOnce(&[u8]) -> Ret) -> Option<Ret> {
-        let len = self.complete_message_len.take()?;
-        Some(f(&self.reassembly[..len]))
+    fn consume_message<Ret>(
+        &mut self,
+        f: impl FnOnce(&[u8]) -> Ret,
+    ) -> Result<Option<(Ret, DataOutcome)>, ReceiverError> {
+        let Some(len) = self.complete_message_len.take() else {
+            return Ok(None);
+        };
+        let result = f(&self.reassembly[..len]);
+        let seq_before = self.base.expected_seq_raw();
+        self.deliver_buffered()?;
+        Ok(Some((
+            result,
+            DataOutcome {
+                progressed: self.base.expected_seq_raw() != seq_before,
+                has_gap: self.occupied.any(),
+            },
+        )))
     }
 
     fn expected_seq(&self) -> SequenceCount {
@@ -179,7 +185,7 @@ impl<const WIN: usize, const BUF: usize, const REASM: usize> PackedReceiver<WIN,
 
     /// Deliver consecutive buffered segments starting from the expected sequence.
     fn deliver_buffered(&mut self) -> Result<(), ReceiverError> {
-        loop {
+        while self.complete_message_len.is_none() {
             let seq = self.base.expected_seq_raw();
             let idx = Self::slot_idx(seq);
             if !self.occupied.is_set(idx) {
@@ -191,15 +197,7 @@ impl<const WIN: usize, const BUF: usize, const REASM: usize> PackedReceiver<WIN,
             let mut temp = [0u8; REASM];
             let len = meta.len.min(REASM);
             temp[..len].copy_from_slice(self.slab.get(meta.offset, meta.len));
-            // Same guard as handle_data: an empty Unsegmented payload
-            // (i.e. an EOS marker) must not clobber an already-pending
-            // complete message that we just delivered above.
-            let skip_overwrite = temp[..len].is_empty()
-                && meta.flags == SequenceFlag::Unsegmented
-                && self.complete_message_len.is_some();
-            if !skip_overwrite {
-                self.deliver_packet(meta.flags, &temp[..len])?;
-            }
+            self.deliver_packet(meta.flags, &temp[..len])?;
             self.occupied.clear(idx);
             self.base.advance();
         }

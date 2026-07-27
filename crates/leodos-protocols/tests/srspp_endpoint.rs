@@ -236,6 +236,72 @@ fn endpoint_data_roundtrip() {
 }
 
 #[test]
+fn endpoint_retains_back_to_back_messages_until_they_are_received() {
+    let pool_a = HeapBufferPool::new(64 * 1024);
+    let pool_b = HeapBufferPool::new(64 * 1024);
+    let endpoint_a: TestEndpoint = SrsppEndpoint::new(
+        &pool_a,
+        SRSPP_BUF,
+        sender_config(addr_a()),
+        receiver_config(addr_a()),
+        NoStore,
+        AlwaysReachable,
+    )
+    .unwrap();
+    let endpoint_b: TestEndpoint = SrsppEndpoint::new(
+        &pool_b,
+        SRSPP_BUF,
+        sender_config(addr_b()),
+        receiver_config(addr_b()),
+        NoStore,
+        AlwaysReachable,
+    )
+    .unwrap();
+
+    let (link_a, link_b) = MockLink::pair();
+    let mut tx = endpoint_a.sender(addr_b()).unwrap();
+    let mut listener = endpoint_b.listener().unwrap();
+
+    block_on(async {
+        let test = async {
+            tx.send(b"first").await.unwrap();
+            tx.send(b"second").await.unwrap();
+            tx.send_eos().await.unwrap();
+
+            let receive = async {
+                let mut buf = [0u8; 64];
+
+                let (_, first) = listener.recv(&mut buf).await.unwrap();
+                assert_eq!(first, RecvKind::Data(5));
+                assert_eq!(&buf[..5], b"first");
+
+                let (_, second) = listener.recv(&mut buf).await.unwrap();
+                assert_eq!(second, RecvKind::Data(6));
+                assert_eq!(&buf[..6], b"second");
+
+                let (_, eos) = listener.recv(&mut buf).await.unwrap();
+                assert_eq!(eos, RecvKind::Eos);
+            };
+
+            let ((), flush) = futures::future::join(receive, tx.flush()).await;
+            flush.unwrap();
+        };
+        let run_a = endpoint_a
+            .run(link_a, FixedRto::new(1000), MockClock)
+            .fuse();
+        let run_b = endpoint_b
+            .run(link_b, FixedRto::new(1000), MockClock)
+            .fuse();
+        pin_mut!(test, run_a, run_b);
+        select_biased! {
+            () = test.fuse() => {},
+            r = run_a => panic!("endpoint_a.run exited: {:?}", r),
+            r = run_b => panic!("endpoint_b.run exited: {:?}", r),
+        }
+    });
+}
+
+#[test]
 fn concurrent_connections_to_the_same_target_are_demultiplexed() {
     let pool_a = HeapBufferPool::new(64 * 1024);
     let pool_b = HeapBufferPool::new(64 * 1024);
@@ -284,16 +350,22 @@ fn concurrent_connections_to_the_same_target_are_demultiplexed() {
                 received
             };
 
-            let flush = async {
-                futures::future::join(first.flush(), second.flush()).await
-            };
+            let flush = async { futures::future::join(first.flush(), second.flush()).await };
             let (received, (first_result, second_result)) =
                 futures::future::join(receive, flush).await;
             first_result.unwrap();
             second_result.unwrap();
 
-            assert!(received.iter().any(|(_, data, len)| &data[..*len] == b"first"));
-            assert!(received.iter().any(|(_, data, len)| &data[..*len] == b"second"));
+            assert!(
+                received
+                    .iter()
+                    .any(|(_, data, len)| &data[..*len] == b"first")
+            );
+            assert!(
+                received
+                    .iter()
+                    .any(|(_, data, len)| &data[..*len] == b"second")
+            );
             assert_ne!(received[0].0, received[1].0);
         };
         let run_a = endpoint_a

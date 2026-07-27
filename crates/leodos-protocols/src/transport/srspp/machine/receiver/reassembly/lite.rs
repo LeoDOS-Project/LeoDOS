@@ -85,13 +85,17 @@ impl<const REASM: usize, const WIN: usize, const MTU: usize> ReceiverBackend
 
         let progressed = self.base.expected_seq_raw() != seq_before;
         let has_gap = self.gaps.has_gaps() || !self.message_ends.is_empty();
-        Ok(DataOutcome { progressed, has_gap })
+        Ok(DataOutcome {
+            progressed,
+            has_gap,
+        })
     }
 
     fn skip_gap(&mut self) -> Result<GapOutcome, ReceiverError> {
-        if self.complete_message_len.is_none() {
-            self.apply_pending_shift();
+        if self.complete_message_len.is_some() {
+            return Ok(GapOutcome { has_gap: true });
         }
+        self.apply_pending_shift();
 
         if self.reassembly_in_progress {
             self.gaps.reset();
@@ -118,12 +122,6 @@ impl<const REASM: usize, const WIN: usize, const MTU: usize> ReceiverBackend
         Ok(GapOutcome { has_gap })
     }
 
-    fn take_message(&mut self) -> Option<&[u8]> {
-        self.complete_message_len
-            .take()
-            .map(|len| &self.message_buf[..len])
-    }
-
     fn reassembly_data(&self, len: usize) -> &[u8] {
         &self.message_buf[..len]
     }
@@ -136,9 +134,24 @@ impl<const REASM: usize, const WIN: usize, const MTU: usize> ReceiverBackend
         self.complete_message_len
     }
 
-    fn consume_message<Ret>(&mut self, f: impl FnOnce(&[u8]) -> Ret) -> Option<Ret> {
-        let len = self.complete_message_len.take()?;
-        Some(f(&self.message_buf[..len]))
+    fn consume_message<Ret>(
+        &mut self,
+        f: impl FnOnce(&[u8]) -> Ret,
+    ) -> Result<Option<(Ret, DataOutcome)>, ReceiverError> {
+        let Some(len) = self.complete_message_len.take() else {
+            return Ok(None);
+        };
+        let result = f(&self.message_buf[..len]);
+        let seq_before = self.base.expected_seq_raw();
+        self.apply_pending_shift();
+        self.try_deliver()?;
+        Ok(Some((
+            result,
+            DataOutcome {
+                progressed: self.base.expected_seq_raw() != seq_before,
+                has_gap: self.gaps.has_gaps() || !self.message_ends.is_empty(),
+            },
+        )))
     }
 
     fn expected_seq(&self) -> SequenceCount {
@@ -219,39 +232,31 @@ impl<const REASM: usize, const WIN: usize, const MTU: usize> LiteReceiver<REASM,
 
     /// Deliver complete messages whose gaps have all been filled.
     fn try_deliver(&mut self) -> Result<(), ReceiverError> {
-        loop {
-            let msg_end;
-
-            if self.pending_shift > 0 {
-                let Some(&pre) = self.message_ends.first() else {
-                    break;
-                };
-                if !self.gaps.is_complete_to(pre) {
-                    break;
-                }
-                self.apply_pending_shift();
-                msg_end = *self.message_ends.first().unwrap();
-            } else {
-                let Some(&end) = self.message_ends.first() else {
-                    break;
-                };
-                if !self.gaps.is_complete_to(end) {
-                    break;
-                }
-                msg_end = end;
-            }
-
-            self.message_ends.remove(0);
-            self.complete_message_len = Some(msg_end);
-            self.reassembly_in_progress = false;
-
-            let segs = (msg_end + MTU - 1) / MTU;
-            for _ in 0..segs {
-                self.base.advance();
-            }
-            self.pending_shift = segs * MTU;
-            self.pending_segs = segs as u16;
+        if self.complete_message_len.is_some() {
+            return Ok(());
         }
+
+        if self.pending_shift > 0 {
+            self.apply_pending_shift();
+        }
+
+        let Some(&msg_end) = self.message_ends.first() else {
+            return Ok(());
+        };
+        if !self.gaps.is_complete_to(msg_end) {
+            return Ok(());
+        }
+
+        self.message_ends.remove(0);
+        self.complete_message_len = Some(msg_end);
+        self.reassembly_in_progress = false;
+
+        let segs = ((msg_end + MTU - 1) / MTU).max(1);
+        for _ in 0..segs {
+            self.base.advance();
+        }
+        self.pending_shift = segs * MTU;
+        self.pending_segs = segs as u16;
         Ok(())
     }
 }
@@ -299,10 +304,21 @@ mod tests {
         rx.handle_data(SequenceCount::from(2), SequenceFlag::Last, &last)
             .unwrap();
         assert!(rx.has_message());
-        let msg = rx.take_message().unwrap();
-        assert_eq!(&msg[..MTU], &first);
-        assert_eq!(&msg[MTU..2 * MTU], &cont);
-        assert_eq!(&msg[2 * MTU..2 * MTU + 10], &last);
+        assert_eq!(
+            rx.consume_message(|msg| {
+                &msg[..MTU] == first.as_slice()
+                    && &msg[MTU..2 * MTU] == cont.as_slice()
+                    && &msg[2 * MTU..2 * MTU + 10] == last.as_slice()
+            })
+            .unwrap(),
+            Some((
+                true,
+                DataOutcome {
+                    progressed: false,
+                    has_gap: false,
+                }
+            ))
+        );
     }
 
     #[test]
@@ -312,7 +328,7 @@ mod tests {
 
         rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &p)
             .unwrap();
-        rx.take_message();
+        rx.consume_message(|_| ()).unwrap();
 
         rx.handle_data(SequenceCount::from(3), SequenceFlag::Unsegmented, &p)
             .unwrap();
@@ -320,12 +336,13 @@ mod tests {
         rx.handle_data(SequenceCount::from(1), SequenceFlag::Unsegmented, &p)
             .unwrap();
         assert!(rx.has_message());
-        rx.take_message();
+        rx.consume_message(|_| ()).unwrap();
 
         rx.handle_data(SequenceCount::from(2), SequenceFlag::Unsegmented, &p)
             .unwrap();
-        // seq=2 fills the gap; both seq=2 and seq=3 pass through try_deliver,
-        // with seq=3 landing in complete_message_len last.
+        // seq=2 fills the gap and makes it the next complete message.
+        assert!(rx.has_message());
+        rx.consume_message(|_| ()).unwrap();
         assert!(rx.has_message());
     }
 }

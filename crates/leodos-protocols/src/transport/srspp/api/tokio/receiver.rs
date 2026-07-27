@@ -7,6 +7,7 @@ use crate::transport::srspp::machine::receiver::AckState;
 use crate::transport::srspp::machine::receiver::HandleResult;
 use crate::transport::srspp::machine::receiver::ReceiverBackend;
 use crate::transport::srspp::machine::receiver::ReceiverConfig;
+use crate::transport::srspp::machine::receiver::ReceiverError;
 use crate::transport::srspp::machine::receiver::TimerAction;
 use crate::transport::srspp::packet::SrsppAckPacket;
 use crate::transport::srspp::packet::SrsppDataPacket;
@@ -124,9 +125,22 @@ impl<
     /// `recv()` preserves that distinction.
     pub async fn recv(&mut self, buf: &mut [u8]) -> Result<Option<usize>, SrsppError> {
         loop {
-            if let Some(msg) = self.machine.take_message() {
-                let len = msg.len().min(buf.len());
-                buf[..len].copy_from_slice(&msg[..len]);
+            if self.pending_eos_message() {
+                self.discard_eos_message()?;
+                self.eos_observed = true;
+                return Ok(None);
+            }
+
+            if self.machine.has_message() {
+                let Some((len, outcome)) = self.machine.consume_message(|message| {
+                    let len = message.len().min(buf.len());
+                    buf[..len].copy_from_slice(&message[..len]);
+                    len
+                })?
+                else {
+                    continue;
+                };
+                self.apply_consumption_outcome(outcome);
                 return Ok(Some(len));
             }
 
@@ -151,12 +165,23 @@ impl<
     /// Try to receive a message without blocking.
     ///
     /// Returns `None` if no complete message is available.
-    pub fn try_recv(&mut self, buf: &mut [u8]) -> Option<usize> {
-        self.machine.take_message().map(|m| {
-            let len = m.len().min(buf.len());
-            buf[..len].copy_from_slice(&m[..len]);
-            len
-        })
+    pub fn try_recv(&mut self, buf: &mut [u8]) -> Result<Option<usize>, SrsppError> {
+        if !self.machine.has_message() || self.pending_eos_message() {
+            return Ok(None);
+        }
+        let consumed = self
+            .machine
+            .consume_message(|message| {
+                let len = message.len().min(buf.len());
+                buf[..len].copy_from_slice(&message[..len]);
+                len
+            })
+            .map_err(SrsppError::from)?;
+        let Some((len, outcome)) = consumed else {
+            return Ok(None);
+        };
+        self.apply_consumption_outcome(outcome);
+        Ok(Some(len))
     }
 
     /// Wait for a complete message to become available.
@@ -187,7 +212,7 @@ impl<
         F: FnOnce(&[u8]) -> Ret,
     {
         let token = self.wait_for_message().await?;
-        Ok(token.consume(f))
+        token.consume(f)
     }
 
     /// Poll for incoming data and handle timers.
@@ -279,7 +304,9 @@ impl<
                     let was_past = seq_strictly_past(before, eos_seq.value());
                     let now_past = seq_strictly_past(after, eos_seq.value());
                     if !was_past && now_past && self.machine.message_len() == Some(0) {
-                        let _ = self.machine.take_message();
+                        if let Some((_, outcome)) = self.machine.consume_message(|_| ())? {
+                            self.apply_consumption_outcome(outcome);
+                        }
                     }
                 }
 
@@ -355,6 +382,28 @@ impl<
 
         Ok(())
     }
+
+    fn pending_eos_message(&self) -> bool {
+        !self.eos_observed && self.machine.message_len() == Some(0) && self.eos_reached()
+    }
+
+    fn discard_eos_message(&mut self) -> Result<(), SrsppError> {
+        if self.pending_eos_message() {
+            if let Some((_, outcome)) = self.machine.consume_message(|_| ())? {
+                self.apply_consumption_outcome(outcome);
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_consumption_outcome(
+        &mut self,
+        outcome: crate::transport::srspp::machine::receiver::DataOutcome,
+    ) {
+        if !outcome.has_gap {
+            self.progress_timer = None;
+        }
+    }
 }
 
 /// Zero-copy delivery token returned by
@@ -388,10 +437,16 @@ impl<
 
     /// Pass the message data to `f`, consume the token, and
     /// return whatever `f` returns.
-    pub fn consume<F, Ret>(self, f: F) -> Ret
+    pub fn consume<F, Ret>(self, f: F) -> Result<Ret, SrsppError>
     where
         F: FnOnce(&[u8]) -> Ret,
     {
-        self.rx.machine.consume_message(f).unwrap()
+        let (result, outcome) = self
+            .rx
+            .machine
+            .consume_message(f)?
+            .ok_or(SrsppError::ReceiverError(ReceiverError::ReassemblyError))?;
+        self.rx.apply_consumption_outcome(outcome);
+        Ok(result)
     }
 }
