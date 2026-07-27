@@ -44,18 +44,17 @@ result there directly. End-to-end regression coverage remains to be added.
 
 ## Assignment Readiness
 
-The document specifies that the coordinator assigns the Reducer first and waits
-for `ReducerReady`, then assigns every Mapper and waits for one `MapperReady`
-message from each assigned Mapper before assigning Collectors. Sending the
-assignments in that order is not sufficient because messages to different
-satellites can arrive in a different order.
+The coordinator now assigns the Reducer first and waits for `ReducerReady`,
+then assigns every Mapper and waits for one `MapperReady` message from each
+assigned Mapper before assigning Collectors. Assignment identifiers and source
+addresses bind each readiness reply to its assignment.
 
-- [ ] Add `MapperReady` and `ReducerReady`, each carrying its assignment
+- [x] Add `MapperReady` and `ReducerReady`, each carrying its assignment
   identifier.
-- [ ] Assign the Reducer and Mappers before the Collectors.
-- [ ] Wait for `ReducerReady` and for one `MapperReady` from every assigned
+- [x] Assign the Reducer and Mappers before the Collectors.
+- [x] Wait for `ReducerReady` and for one `MapperReady` from every assigned
   Mapper before sending Collector assignments.
-- [ ] Test assignments that arrive out of order on different routes.
+- [x] Test assignments that arrive out of order on different routes.
 
 ## Application State and Input Channels
 

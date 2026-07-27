@@ -48,6 +48,10 @@ pub enum SpaceCompMessageType {
     AssignMapper = 0x02,
     /// Coordinator assigns the reducer role to a satellite.
     AssignReducer = 0x03,
+    /// An assigned mapper is ready to receive collector output.
+    MapperReady = 0x04,
+    /// The assigned reducer is ready to receive mapper output.
+    ReducerReady = 0x05,
     /// Collector output consumed by mapper roles.
     CollectData = 0x10,
     /// Mapper output consumed by reducer roles.
@@ -82,6 +86,8 @@ impl TryFrom<u8> for SpaceCompMessageType {
             0x01 => Ok(Self::AssignCollector),
             0x02 => Ok(Self::AssignMapper),
             0x03 => Ok(Self::AssignReducer),
+            0x04 => Ok(Self::MapperReady),
+            0x05 => Ok(Self::ReducerReady),
             0x10 => Ok(Self::CollectData),
             0x11 => Ok(Self::MapData),
             0x20 => Ok(Self::CollectDone),
@@ -286,6 +292,7 @@ impl SpaceCompHeader {
 #[derive(Debug, FromBytes, IntoBytes, Unaligned, KnownLayout, Immutable, Clone, Copy)]
 pub struct AssignCollectorPayload {
     mapper_addr: RawAddress,
+    assignment_id: u8,
     partition_id: u8,
 }
 
@@ -293,9 +300,10 @@ pub struct AssignCollectorPayload {
 impl AssignCollectorPayload {
     #[builder]
     /// Creates a new collector assignment payload.
-    pub fn new(mapper_addr: impl Into<Address>, partition_id: u8) -> Self {
+    pub fn new(mapper_addr: impl Into<Address>, assignment_id: u8, partition_id: u8) -> Self {
         Self {
             mapper_addr: RawAddress::from(mapper_addr.into()),
+            assignment_id,
             partition_id,
         }
     }
@@ -303,6 +311,10 @@ impl AssignCollectorPayload {
     /// Returns the address of the mapper this collector should send data to.
     pub fn mapper_addr(&self) -> Address {
         self.mapper_addr.parse()
+    }
+    /// Returns the identifier of this collector assignment.
+    pub fn assignment_id(&self) -> u8 {
+        self.assignment_id
     }
     /// Returns the partition index assigned to this collector.
     pub fn partition_id(&self) -> u8 {
@@ -315,6 +327,7 @@ impl AssignCollectorPayload {
 #[derive(Debug, FromBytes, IntoBytes, Unaligned, KnownLayout, Immutable, Clone, Copy)]
 pub struct AssignMapperPayload {
     reducer_addr: RawAddress,
+    assignment_id: u8,
     collector_count: u8,
 }
 
@@ -322,9 +335,10 @@ pub struct AssignMapperPayload {
 impl AssignMapperPayload {
     #[builder]
     /// Creates a new mapper assignment payload.
-    pub fn new(reducer_addr: impl Into<Address>, collector_count: u8) -> Self {
+    pub fn new(reducer_addr: impl Into<Address>, assignment_id: u8, collector_count: u8) -> Self {
         Self {
             reducer_addr: RawAddress::from(reducer_addr.into()),
+            assignment_id,
             collector_count,
         }
     }
@@ -332,6 +346,10 @@ impl AssignMapperPayload {
     /// Returns the address of the reducer this mapper should forward to.
     pub fn reducer_addr(&self) -> Address {
         self.reducer_addr.parse()
+    }
+    /// Returns the identifier of this mapper assignment.
+    pub fn assignment_id(&self) -> u8 {
+        self.assignment_id
     }
     /// Returns the number of collectors feeding data to this mapper.
     pub fn collector_count(&self) -> u8 {
@@ -344,6 +362,7 @@ impl AssignMapperPayload {
 #[derive(Debug, FromBytes, IntoBytes, Unaligned, KnownLayout, Immutable, Clone, Copy)]
 pub struct AssignReducerPayload {
     ground_addr: RawAddress,
+    assignment_id: u8,
     mapper_count: u8,
 }
 
@@ -351,9 +370,10 @@ pub struct AssignReducerPayload {
 impl AssignReducerPayload {
     #[builder]
     /// Creates a new reducer assignment payload.
-    pub fn new(ground_addr: impl Into<Address>, mapper_count: u8) -> Self {
+    pub fn new(ground_addr: impl Into<Address>, assignment_id: u8, mapper_count: u8) -> Self {
         Self {
             ground_addr: RawAddress::from(ground_addr.into()),
+            assignment_id,
             mapper_count,
         }
     }
@@ -362,9 +382,32 @@ impl AssignReducerPayload {
     pub fn ground_addr(&self) -> Address {
         self.ground_addr.parse()
     }
+    /// Returns the identifier of this reducer assignment.
+    pub fn assignment_id(&self) -> u8 {
+        self.assignment_id
+    }
     /// Returns the number of mappers feeding data to this reducer.
     pub fn mapper_count(&self) -> u8 {
         self.mapper_count
+    }
+}
+
+/// Payload returned when an assigned Mapper or Reducer is ready.
+#[repr(C)]
+#[derive(Debug, FromBytes, IntoBytes, Unaligned, KnownLayout, Immutable, Clone, Copy)]
+pub struct ReadyPayload {
+    assignment_id: u8,
+}
+
+impl ReadyPayload {
+    /// Creates a readiness payload for an assignment.
+    pub const fn new(assignment_id: u8) -> Self {
+        Self { assignment_id }
+    }
+
+    /// Returns the assignment that is ready.
+    pub const fn assignment_id(&self) -> u8 {
+        self.assignment_id
     }
 }
 
@@ -389,6 +432,9 @@ pub enum ParseError {
     /// The payload is not a valid [`AssignReducerPayload`].
     #[error("invalid reducer assignment")]
     AssignReducer,
+    /// The payload is not a valid [`ReadyPayload`].
+    #[error("invalid readiness message")]
+    Ready,
     /// The message was valid but not the expected type.
     #[error("unexpected message")]
     UnexpectedMessage,
@@ -405,6 +451,7 @@ impl ParseError {
             Self::AssignCollector => "invalid collector assignment",
             Self::AssignMapper => "invalid mapper assignment",
             Self::AssignReducer => "invalid reducer assignment",
+            Self::Ready => "invalid readiness message",
             Self::UnexpectedMessage => "unexpected message",
         }
     }
@@ -449,6 +496,7 @@ mod tests {
 
         let assign = AssignCollectorPayload::builder()
             .mapper_addr(Address::satellite(1, 5))
+            .assignment_id(2)
             .partition_id(3)
             .build();
         buf[SpaceCompMessage::HEADER_SIZE..total].copy_from_slice(assign.as_bytes());
@@ -462,6 +510,7 @@ mod tests {
 
         let parsed_payload =
             AssignCollectorPayload::read_from_bytes(&msg.payload()[..payload_len]).unwrap();
+        assert_eq!(parsed_payload.assignment_id(), 2);
         assert_eq!(parsed_payload.partition_id(), 3);
     }
 
@@ -472,6 +521,8 @@ mod tests {
             SpaceCompMessageType::AssignCollector,
             SpaceCompMessageType::AssignMapper,
             SpaceCompMessageType::AssignReducer,
+            SpaceCompMessageType::MapperReady,
+            SpaceCompMessageType::ReducerReady,
             SpaceCompMessageType::CollectData,
             SpaceCompMessageType::MapData,
             SpaceCompMessageType::CollectDone,
@@ -482,5 +533,36 @@ mod tests {
             let val = code as u8;
             assert_eq!(SpaceCompMessageType::try_from(val), Ok(code));
         }
+    }
+
+    #[test]
+    fn assignment_payloads_match_the_documented_layout() {
+        let collector = AssignCollectorPayload::builder()
+            .mapper_addr(Address::satellite(1, 5))
+            .assignment_id(7)
+            .partition_id(9)
+            .build();
+        assert_eq!(collector.as_bytes(), &[2, 5, 7, 9]);
+
+        let mapper = AssignMapperPayload::builder()
+            .reducer_addr(Address::satellite(3, 4))
+            .assignment_id(6)
+            .collector_count(2)
+            .build();
+        assert_eq!(mapper.as_bytes(), &[4, 4, 6, 2]);
+
+        let reducer = AssignReducerPayload::builder()
+            .ground_addr(Address::ground(3))
+            .assignment_id(0)
+            .mapper_count(5)
+            .build();
+        assert_eq!(reducer.as_bytes(), &[0, 3, 0, 5]);
+    }
+
+    #[test]
+    fn readiness_payload_identifies_the_assignment() {
+        let payload = ReadyPayload::new(12);
+        assert_eq!(payload.as_bytes(), &[12]);
+        assert_eq!(payload.assignment_id(), 12);
     }
 }

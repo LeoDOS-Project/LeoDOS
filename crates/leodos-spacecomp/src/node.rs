@@ -17,6 +17,7 @@ use crate::packet::AssignCollectorPayload;
 use crate::packet::AssignMapperPayload;
 use crate::packet::AssignReducerPayload;
 use crate::packet::ParseError;
+use crate::packet::ReadyPayload;
 use crate::packet::SpaceCompMessage;
 use crate::packet::SpaceCompMessageType;
 use crate::transport::AnySpaceCompTx;
@@ -45,6 +46,7 @@ use leodos_protocols::transport::srspp::machine::receiver::ReceiverMachine;
 use leodos_protocols::transport::srspp::machine::sender::SenderConfig;
 use leodos_protocols::transport::srspp::packet::SrsppDataPacket;
 use leodos_protocols::transport::srspp::rto::FixedRto;
+use zerocopy::IntoBytes;
 
 use crate::SpaceCompConfig;
 use crate::SpaceCompError;
@@ -77,6 +79,7 @@ const DISPATCH_BUF: usize = 8192;
 
 struct MapperState {
     job_id: u16,
+    assignment_id: u8,
     reducer_addr: Address,
     expected_done: u8,
     done_count: u8,
@@ -84,6 +87,7 @@ struct MapperState {
 
 struct ReducerState {
     job_id: u16,
+    assignment_id: u8,
     ground_addr: Address,
     expected_done: u8,
     done_count: u8,
@@ -233,6 +237,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             let mut initialized = false;
             let mut mappers: Vec<MapperState, MAX_JOBS> = Vec::new();
             let mut reducers: Vec<ReducerState, MAX_JOBS> = Vec::new();
+            let mut coordinators: Vec<crate::coordinator::CoordinatorState, MAX_JOBS> = Vec::new();
             let mut streams: Vec<StreamContext, MAX_STREAMS> = Vec::new();
             let mut local_messages: Vec<LocalMessage<LOCAL_MESSAGE_BYTES>, MAX_LOCAL_MESSAGES> =
                 Vec::new();
@@ -317,18 +322,29 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                             log!("SubmitJob: source is not a ground station")?;
                             continue;
                         }
-                        crate::coordinator::run(
-                            &endpoint,
-                            &mut msg_buf,
-                            shell,
-                            point,
-                            address,
-                            source,
-                            &mut local_messages,
-                            job_id,
-                            job,
-                        )
-                        .await
+                        if coordinators.iter().any(|state| state.job_id == job_id) {
+                            Err(SpaceCompError::Plan(
+                                "job identifier is already being coordinated",
+                            ))
+                        } else if coordinators.is_full() {
+                            Err(SpaceCompError::QueueFull)
+                        } else {
+                            let state = crate::coordinator::start(
+                                &endpoint,
+                                &mut msg_buf,
+                                shell,
+                                point,
+                                address,
+                                source,
+                                &mut local_messages,
+                                job_id,
+                                job,
+                            )
+                            .await?;
+                            coordinators
+                                .push(state)
+                                .map_err(|_| SpaceCompError::QueueFull)
+                        }
                     }
                     SpaceCompMessageType::AssignCollector => {
                         let p: AssignCollectorPayload =
@@ -379,12 +395,14 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 }
                             };
                         if let Some(state) = mappers.iter_mut().find(|s| s.job_id == job_id) {
+                            state.assignment_id = p.assignment_id();
                             state.reducer_addr = p.reducer_addr();
                             state.expected_done = p.collector_count();
                             state.done_count = 0;
                         } else if mappers
                             .push(MapperState {
                                 job_id,
+                                assignment_id: p.assignment_id(),
                                 reducer_addr: p.reducer_addr(),
                                 expected_done: p.collector_count(),
                                 done_count: 0,
@@ -394,7 +412,22 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                             log!("AssignMapper: job table full")?;
                             continue;
                         }
-                        Ok(())
+                        let payload = ReadyPayload::new(p.assignment_id());
+                        let ready = SpaceCompMessage::builder()
+                            .buffer(&mut msg_buf)
+                            .message_type(SpaceCompMessageType::MapperReady)
+                            .job_id(job_id)
+                            .payload_len(core::mem::size_of::<ReadyPayload>())
+                            .build()?;
+                        ready.payload_mut().copy_from_slice(payload.as_bytes());
+                        crate::coordinator::send_message(
+                            &endpoint,
+                            address,
+                            &mut local_messages,
+                            source,
+                            ready.as_bytes(),
+                        )
+                        .await
                     }
                     SpaceCompMessageType::AssignReducer => {
                         let p: AssignReducerPayload =
@@ -406,6 +439,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 }
                             };
                         if let Some(state) = reducers.iter_mut().find(|s| s.job_id == job_id) {
+                            state.assignment_id = p.assignment_id();
                             state.ground_addr = p.ground_addr();
                             state.expected_done = p.mapper_count();
                             state.done_count = 0;
@@ -413,6 +447,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                         } else if reducers
                             .push(ReducerState {
                                 job_id,
+                                assignment_id: p.assignment_id(),
                                 ground_addr: p.ground_addr(),
                                 expected_done: p.mapper_count(),
                                 done_count: 0,
@@ -422,6 +457,75 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                         {
                             log!("AssignReducer: job table full")?;
                             continue;
+                        }
+                        let payload = ReadyPayload::new(p.assignment_id());
+                        let ready = SpaceCompMessage::builder()
+                            .buffer(&mut msg_buf)
+                            .message_type(SpaceCompMessageType::ReducerReady)
+                            .job_id(job_id)
+                            .payload_len(core::mem::size_of::<ReadyPayload>())
+                            .build()?;
+                        ready.payload_mut().copy_from_slice(payload.as_bytes());
+                        crate::coordinator::send_message(
+                            &endpoint,
+                            address,
+                            &mut local_messages,
+                            source,
+                            ready.as_bytes(),
+                        )
+                        .await
+                    }
+                    SpaceCompMessageType::ReducerReady => {
+                        let payload: ReadyPayload = match msg.parse_payload(ParseError::Ready) {
+                            Ok(payload) => payload,
+                            Err(e) => {
+                                log!("{}", e)?;
+                                continue;
+                            }
+                        };
+                        let Some(state) =
+                            coordinators.iter_mut().find(|state| state.job_id == job_id)
+                        else {
+                            log!("ReducerReady: missing coordinator state")?;
+                            continue;
+                        };
+                        crate::coordinator::reducer_ready(
+                            &endpoint,
+                            &mut msg_buf,
+                            address,
+                            source,
+                            &mut local_messages,
+                            state,
+                            payload.assignment_id(),
+                        )
+                        .await
+                    }
+                    SpaceCompMessageType::MapperReady => {
+                        let payload: ReadyPayload = match msg.parse_payload(ParseError::Ready) {
+                            Ok(payload) => payload,
+                            Err(e) => {
+                                log!("{}", e)?;
+                                continue;
+                            }
+                        };
+                        let Some(idx) =
+                            coordinators.iter().position(|state| state.job_id == job_id)
+                        else {
+                            log!("MapperReady: missing coordinator state")?;
+                            continue;
+                        };
+                        let assigned = crate::coordinator::mapper_ready(
+                            &endpoint,
+                            &mut msg_buf,
+                            address,
+                            source,
+                            &mut local_messages,
+                            &mut coordinators[idx],
+                            payload.assignment_id(),
+                        )
+                        .await?;
+                        if assigned {
+                            let _ = coordinators.swap_remove(idx);
                         }
                         Ok(())
                     }

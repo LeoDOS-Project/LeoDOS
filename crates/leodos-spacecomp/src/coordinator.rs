@@ -12,6 +12,7 @@ use crate::packet::AssignReducerPayload;
 use crate::packet::SpaceCompMessage;
 use crate::packet::SpaceCompMessageType;
 use crate::plan::Plan;
+use crate::readiness::AssignmentReadiness;
 use crate::transport::LocalMessage;
 use heapless::Vec;
 use leodos_libcfs::cfe::es::pool::MemPool;
@@ -30,7 +31,14 @@ use crate::SpaceCompError;
 
 const MAX_SATELLITES: usize = 64;
 
-async fn send_assignment<
+/// Coordinator state retained while downstream roles become ready.
+pub struct CoordinatorState {
+    pub job_id: u16,
+    plan: Plan<MAX_SATELLITES>,
+    readiness: AssignmentReadiness<MAX_SATELLITES>,
+}
+
+pub async fn send_message<
     S: MessageStore,
     R: Reachable,
     Rb: ReceiverBackend,
@@ -66,8 +74,8 @@ async fn send_assignment<
     Ok(())
 }
 
-/// Runs the coordinator role for a submitted job.
-pub async fn run<
+/// Plans a submitted job and assigns its Reducer.
+pub async fn start<
     S: MessageStore,
     R: Reachable,
     Rb: ReceiverBackend,
@@ -87,7 +95,7 @@ pub async fn run<
     local_messages: &mut Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>,
     job_id: u16,
     job: Job,
-) -> Result<(), SpaceCompError> {
+) -> Result<CoordinatorState, SpaceCompError> {
     let plan: Plan<MAX_SATELLITES> = job.plan(shell, local_point).map_err(SpaceCompError::Plan)?;
     log!(
         "SpaceCoMP plan job={} collectors={} mappers={} reducer=({}, {})",
@@ -100,6 +108,7 @@ pub async fn run<
 
     let payload = AssignReducerPayload::builder()
         .ground_addr(result_addr)
+        .assignment_id(0)
         .mapper_count(plan.mappers.len() as u8)
         .build();
     let m = SpaceCompMessage::builder()
@@ -109,7 +118,7 @@ pub async fn run<
         .payload_len(size_of::<AssignReducerPayload>())
         .build()?;
     m.payload_mut().copy_from_slice(payload.as_bytes());
-    send_assignment(
+    send_message(
         endpoint,
         local_addr,
         local_messages,
@@ -118,20 +127,62 @@ pub async fn run<
     )
     .await?;
 
-    for (j, pt) in plan.mappers.iter().enumerate() {
-        let count = plan.assignment.iter().filter(|&&a| a == j).count() as u8;
+    let readiness = AssignmentReadiness::new(
+        Address::Satellite(plan.reducer),
+        plan.mappers.iter().copied().map(Address::Satellite),
+    )
+    .map_err(SpaceCompError::Plan)?;
+
+    Ok(CoordinatorState {
+        job_id,
+        plan,
+        readiness,
+    })
+}
+
+/// Assigns Mappers after the Reducer confirms that it is ready.
+pub async fn reducer_ready<
+    S: MessageStore,
+    R: Reachable,
+    Rb: ReceiverBackend,
+    const WIN: usize,
+    const MTU: usize,
+    const MAX_TX: usize,
+    const MAX_STREAMS: usize,
+    const MAX_LOCAL: usize,
+    const LOCAL_BYTES: usize,
+>(
+    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Rb, WIN, MTU, MAX_TX, MAX_STREAMS>,
+    buf: &mut [u8],
+    local_addr: Address,
+    source: Address,
+    local_messages: &mut Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>,
+    state: &mut CoordinatorState,
+    assignment_id: u8,
+) -> Result<(), SpaceCompError> {
+    if !state
+        .readiness
+        .accept_reducer(source, assignment_id)
+        .map_err(SpaceCompError::Plan)?
+    {
+        return Ok(());
+    }
+
+    for (j, pt) in state.plan.mappers.iter().enumerate() {
+        let count = state.plan.assignment.iter().filter(|&&a| a == j).count() as u8;
         let payload = AssignMapperPayload::builder()
-            .reducer_addr(plan.reducer)
+            .reducer_addr(state.plan.reducer)
+            .assignment_id(j as u8)
             .collector_count(count)
             .build();
         let m = SpaceCompMessage::builder()
             .buffer(buf)
             .message_type(SpaceCompMessageType::AssignMapper)
-            .job_id(job_id)
+            .job_id(state.job_id)
             .payload_len(size_of::<AssignMapperPayload>())
             .build()?;
         m.payload_mut().copy_from_slice(payload.as_bytes());
-        send_assignment(
+        send_message(
             endpoint,
             local_addr,
             local_messages,
@@ -141,19 +192,53 @@ pub async fn run<
         .await?;
     }
 
-    for (i, pt) in plan.collectors.iter().enumerate() {
+    state.readiness.mappers_assigned();
+    Ok(())
+}
+
+/// Records one Mapper readiness reply and assigns Collectors once all Mappers
+/// are ready. Returns `true` after the Collector assignments have been sent.
+pub async fn mapper_ready<
+    S: MessageStore,
+    R: Reachable,
+    Rb: ReceiverBackend,
+    const WIN: usize,
+    const MTU: usize,
+    const MAX_TX: usize,
+    const MAX_STREAMS: usize,
+    const MAX_LOCAL: usize,
+    const LOCAL_BYTES: usize,
+>(
+    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Rb, WIN, MTU, MAX_TX, MAX_STREAMS>,
+    buf: &mut [u8],
+    local_addr: Address,
+    source: Address,
+    local_messages: &mut Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>,
+    state: &mut CoordinatorState,
+    assignment_id: u8,
+) -> Result<bool, SpaceCompError> {
+    if !state
+        .readiness
+        .accept_mapper(source, assignment_id)
+        .map_err(SpaceCompError::Plan)?
+    {
+        return Ok(false);
+    }
+
+    for (i, pt) in state.plan.collectors.iter().enumerate() {
         let payload = AssignCollectorPayload::builder()
-            .mapper_addr(plan.mappers[plan.assignment[i]])
+            .mapper_addr(state.plan.mappers[state.plan.assignment[i]])
+            .assignment_id(i as u8)
             .partition_id(i as u8)
             .build();
         let m = SpaceCompMessage::builder()
             .buffer(buf)
             .message_type(SpaceCompMessageType::AssignCollector)
-            .job_id(job_id)
+            .job_id(state.job_id)
             .payload_len(size_of::<AssignCollectorPayload>())
             .build()?;
         m.payload_mut().copy_from_slice(payload.as_bytes());
-        send_assignment(
+        send_message(
             endpoint,
             local_addr,
             local_messages,
@@ -163,5 +248,6 @@ pub async fn run<
         .await?;
     }
 
-    Ok(())
+    state.readiness.collectors_assigned();
+    Ok(true)
 }

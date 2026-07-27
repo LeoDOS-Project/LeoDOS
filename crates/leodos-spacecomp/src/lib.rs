@@ -29,6 +29,8 @@ pub mod job;
 pub mod packet;
 pub mod plan;
 pub mod reader;
+#[cfg(any(feature = "cfs", test))]
+mod readiness;
 
 #[cfg(feature = "cfs")]
 pub mod bufwriter;

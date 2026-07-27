@@ -56,23 +56,29 @@ fn message_type_and_payload_errors_are_reported() {
 fn assignment_payload_accessors_decode_addresses() {
     let collector = AssignCollectorPayload::builder()
         .mapper_addr(Address::satellite(2, 3))
+        .assignment_id(5)
         .partition_id(9)
         .build();
     assert_eq!(collector.mapper_addr(), Address::satellite(2, 3));
+    assert_eq!(collector.assignment_id(), 5);
     assert_eq!(collector.partition_id(), 9);
 
     let mapper = AssignMapperPayload::builder()
         .reducer_addr(Address::ground(1))
+        .assignment_id(6)
         .collector_count(4)
         .build();
     assert_eq!(mapper.reducer_addr(), Address::ground(1));
+    assert_eq!(mapper.assignment_id(), 6);
     assert_eq!(mapper.collector_count(), 4);
 
     let reducer = AssignReducerPayload::builder()
         .ground_addr(Address::ground(7))
+        .assignment_id(0)
         .mapper_count(2)
         .build();
     assert_eq!(reducer.ground_addr(), Address::ground(7));
+    assert_eq!(reducer.assignment_id(), 0);
     assert_eq!(reducer.mapper_count(), 2);
 }
 
