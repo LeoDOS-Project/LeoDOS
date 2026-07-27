@@ -66,21 +66,52 @@ const MAX_CHUNK: usize = 256;
 const MAX_RECORD_BATCH: usize = 500;
 
 fn partition_text(partition_id: u8) -> &'static [u8] {
-    let chunk_size = SAMPLE_TEXT.len() / NUM_SATS as usize;
-    let start = partition_id as usize * chunk_size;
-    if start >= SAMPLE_TEXT.len() {
+    if partition_id >= NUM_SATS {
         return &[];
     }
-    let end = if partition_id == NUM_SATS - 1 {
-        SAMPLE_TEXT.len()
-    } else {
-        let mut e = start + chunk_size;
-        while e < SAMPLE_TEXT.len() && SAMPLE_TEXT[e] != b' ' {
-            e += 1;
+
+    fn boundary(partition: usize) -> usize {
+        if partition == 0 {
+            return 0;
         }
-        e.min(SAMPLE_TEXT.len())
-    };
+        if partition == NUM_SATS as usize {
+            return SAMPLE_TEXT.len();
+        }
+
+        let mut offset = partition * SAMPLE_TEXT.len() / NUM_SATS as usize;
+        while offset < SAMPLE_TEXT.len() && SAMPLE_TEXT[offset] != b' ' {
+            offset += 1;
+        }
+        offset
+    }
+
+    let start = boundary(partition_id as usize);
+    let end = boundary(partition_id as usize + 1);
     &SAMPLE_TEXT[start..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partitions_cover_the_sample_without_overlap() {
+        let mut offset = 0;
+        for partition_id in 0..NUM_SATS {
+            let partition = partition_text(partition_id);
+            assert_eq!(partition, &SAMPLE_TEXT[offset..offset + partition.len()]);
+            offset += partition.len();
+        }
+        assert_eq!(offset, SAMPLE_TEXT.len());
+    }
+
+    #[test]
+    fn internal_partition_boundaries_are_spaces() {
+        for partition_id in 1..NUM_SATS {
+            let partition = partition_text(partition_id);
+            assert_eq!(partition.first(), Some(&b' '));
+        }
+    }
 }
 
 // ── SpaceComp implementation ─────────────────────────────────
