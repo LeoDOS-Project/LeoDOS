@@ -122,7 +122,7 @@ unacknowledged and SRSPP retransmits them.
   the SpaceComp message types. Represent completion directly in channel state.
 - [x] Close a receiving channel after its local sender finishes or SRSPP
   reports end-of-stream, once all queued messages have been delivered.
-- [ ] Add a receive operation that does not remove an SRSPP message until its
+- [x] Add a receive operation that does not remove an SRSPP message until its
   receiving channel has accepted it.
 - [ ] Test local waiting, remote retransmission, and router buffer overflow.
 

@@ -8,6 +8,7 @@
 
 mod shims;
 
+use core::cell::Cell;
 use core::cell::RefCell;
 use core::future::poll_fn;
 use core::task::Poll;
@@ -28,6 +29,7 @@ use leodos_protocols::network::NetworkWrite;
 use leodos_protocols::network::isl::address::Address;
 use leodos_protocols::network::spp::Apid;
 use leodos_protocols::transport::srspp::api::cfs::Clock;
+use leodos_protocols::transport::srspp::api::cfs::ReceiveDecision;
 use leodos_protocols::transport::srspp::api::cfs::RecvKind;
 use leodos_protocols::transport::srspp::api::cfs::SrsppEndpoint;
 use leodos_protocols::transport::srspp::dtn::AlwaysReachable;
@@ -219,6 +221,72 @@ fn endpoint_data_roundtrip() {
             assert_eq!(source.sender(), addr_a());
             assert_eq!(kind, RecvKind::Data(5));
             assert_eq!(&buf[..5], b"hello");
+        };
+        let run_a = endpoint_a
+            .run(link_a, FixedRto::new(1000), MockClock)
+            .fuse();
+        let run_b = endpoint_b
+            .run(link_b, FixedRto::new(1000), MockClock)
+            .fuse();
+        pin_mut!(test, run_a, run_b);
+        select_biased! {
+            () = test.fuse() => {},
+            r = run_a => panic!("endpoint_a.run exited: {:?}", r),
+            r = run_b => panic!("endpoint_b.run exited: {:?}", r),
+        }
+    });
+}
+
+#[test]
+fn listener_retries_a_message_without_consuming_it() {
+    let pool_a = HeapBufferPool::new(64 * 1024);
+    let pool_b = HeapBufferPool::new(64 * 1024);
+    let endpoint_a: TestEndpoint = SrsppEndpoint::new(
+        &pool_a,
+        SRSPP_BUF,
+        sender_config(addr_a()),
+        receiver_config(addr_a()),
+        NoStore,
+        AlwaysReachable,
+    )
+    .unwrap();
+    let endpoint_b: TestEndpoint = SrsppEndpoint::new(
+        &pool_b,
+        SRSPP_BUF,
+        sender_config(addr_b()),
+        receiver_config(addr_b()),
+        NoStore,
+        AlwaysReachable,
+    )
+    .unwrap();
+
+    let (link_a, link_b) = MockLink::pair();
+    let mut tx = endpoint_a.sender(addr_b()).unwrap();
+    let mut listener = endpoint_b.listener().unwrap();
+    let attempts = Cell::new(0);
+
+    block_on(async {
+        let test = async {
+            tx.send(b"retained").await.unwrap();
+
+            let (connection, message) = listener
+                .recv_when(|_, data| {
+                    let attempt = attempts.get() + 1;
+                    attempts.set(attempt);
+                    assert_eq!(data, b"retained");
+                    if attempt == 1 {
+                        ReceiveDecision::Retry
+                    } else {
+                        ReceiveDecision::Accept(data.to_vec())
+                    }
+                })
+                .await
+                .unwrap();
+
+            assert_eq!(connection.sender(), addr_a());
+            assert_eq!(message.unwrap(), b"retained");
+            assert_eq!(attempts.get(), 2);
+            tx.flush().await.unwrap();
         };
         let run_a = endpoint_a
             .run(link_a, FixedRto::new(1000), MockClock)

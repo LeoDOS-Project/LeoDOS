@@ -184,6 +184,14 @@ pub enum RecvKind {
     Eos,
 }
 
+/// Decides whether a received message can be consumed.
+pub enum ReceiveDecision<T> {
+    /// Removes the message from SRSPP and returns the supplied value.
+    Accept(T),
+    /// Leaves the message in SRSPP so it can be offered again later.
+    Retry,
+}
+
 impl<
     'pool,
     E: Clone,
@@ -942,6 +950,66 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
                 Ok((connection, ret))
             }
         }
+    }
+
+    /// Offers each available data message to `f` without consuming it first.
+    ///
+    /// [`ReceiveDecision::Accept`] consumes the message and returns the value
+    /// produced by `f`. [`ReceiveDecision::Retry`] leaves the message in the
+    /// receiver and allows other connections to be considered.
+    pub async fn recv_when<F, Ret>(
+        &mut self,
+        mut f: F,
+    ) -> Result<(Connection, Option<Ret>), TransportError<E>>
+    where
+        F: FnMut(Connection, &[u8]) -> ReceiveDecision<Ret>,
+    {
+        poll_fn(|_cx| {
+            self.rx_state.with_mut(|state| {
+                if let Some(ref error) = state.error {
+                    return Poll::Ready(Err(error.clone()));
+                }
+
+                for (connection, stream) in state.streams.iter_mut() {
+                    match peek_recv_event(stream) {
+                        Some(PeekOutcome::Eos) => {
+                            if let Err(error) = discard_eos_message(stream) {
+                                return Poll::Ready(Err(TransportError::Receiver(error)));
+                            }
+                            stream.eos_observed = true;
+                            return Poll::Ready(Ok((*connection, None)));
+                        }
+                        Some(PeekOutcome::Data) => {
+                            let Some(len) = stream.machine.message_len() else {
+                                continue;
+                            };
+                            let decision = f(*connection, stream.machine.reassembly_data(len));
+                            let ReceiveDecision::Accept(value) = decision else {
+                                continue;
+                            };
+                            let consumed = stream.machine.consume_message(|_| ());
+                            let outcome = match consumed {
+                                Ok(Some(((), outcome))) => outcome,
+                                Ok(None) => {
+                                    return Poll::Ready(Err(TransportError::Receiver(
+                                        ReceiverError::ReassemblyError,
+                                    )));
+                                }
+                                Err(error) => {
+                                    return Poll::Ready(Err(TransportError::Receiver(error)));
+                                }
+                            };
+                            apply_consumption_outcome(stream, outcome);
+                            return Poll::Ready(Ok((*connection, Some(value))));
+                        }
+                        None => {}
+                    }
+                }
+
+                Poll::Pending
+            })
+        })
+        .await
     }
 }
 

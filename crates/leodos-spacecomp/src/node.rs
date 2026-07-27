@@ -43,7 +43,7 @@ use leodos_protocols::network::ptp::PointToPoint;
 use leodos_protocols::transport::srspp::api::cfs::CfeClock;
 use leodos_protocols::transport::srspp::api::cfs::EndpointListener;
 use leodos_protocols::transport::srspp::api::cfs::EndpointSender;
-use leodos_protocols::transport::srspp::api::cfs::RecvKind;
+use leodos_protocols::transport::srspp::api::cfs::ReceiveDecision;
 use leodos_protocols::transport::srspp::api::cfs::SrsppEndpoint;
 use leodos_protocols::transport::srspp::dtn::AlwaysReachable;
 use leodos_protocols::transport::srspp::dtn::MessageStore;
@@ -115,6 +115,91 @@ fn input_role(data_type: SpaceCompMessageType) -> Option<InputRole> {
         SpaceCompMessageType::CollectData => Some(InputRole::Mapper),
         SpaceCompMessageType::MapData => Some(InputRole::Reducer),
         _ => None,
+    }
+}
+
+enum AcceptedMessage {
+    Dispatch(usize),
+    Input {
+        job_id: u16,
+        message_type: SpaceCompMessageType,
+        result: Result<(), SpaceCompError>,
+    },
+    Ignore,
+}
+
+fn dispatch_message(
+    message: &[u8],
+    buffer: &mut [u8; DISPATCH_BUF],
+) -> ReceiveDecision<AcceptedMessage> {
+    if message.len() > buffer.len() {
+        return ReceiveDecision::Accept(AcceptedMessage::Ignore);
+    }
+    buffer[..message.len()].copy_from_slice(message);
+    ReceiveDecision::Accept(AcceptedMessage::Dispatch(message.len()))
+}
+
+fn input_result(
+    job_id: u16,
+    message_type: SpaceCompMessageType,
+    result: Result<(), SpaceCompError>,
+) -> ReceiveDecision<AcceptedMessage> {
+    match result {
+        Err(SpaceCompError::QueueFull) => ReceiveDecision::Retry,
+        result => ReceiveDecision::Accept(AcceptedMessage::Input {
+            job_id,
+            message_type,
+            result,
+        }),
+    }
+}
+
+fn accept_network_message(
+    message: &[u8],
+    dispatch_buffer: &mut [u8; DISPATCH_BUF],
+    input_channels: &RefCell<
+        InputChannels<MAX_INPUT_CHANNELS, MAX_INPUT_MESSAGES, MAX_CHUNK_BYTES>,
+    >,
+) -> ReceiveDecision<AcceptedMessage> {
+    let Ok(message_view) = SpaceCompMessage::parse(message) else {
+        return ReceiveDecision::Accept(AcceptedMessage::Ignore);
+    };
+    let Ok(message_type) = message_view.message_type() else {
+        return ReceiveDecision::Accept(AcceptedMessage::Ignore);
+    };
+    let job_id = message_view.job_id();
+
+    match message_type {
+        SpaceCompMessageType::CollectData | SpaceCompMessageType::MapData => {
+            let role = input_role(message_type).unwrap();
+            let result =
+                input_channels
+                    .borrow_mut()
+                    .push_data(job_id, role, message_view.payload());
+            input_result(job_id, message_type, result)
+        }
+        SpaceCompMessageType::RoleFailure => {
+            let Ok(failure) = RoleFailurePayload::parse(message_view.payload()) else {
+                return dispatch_message(message, dispatch_buffer);
+            };
+            let Ok(source_role) = failure.role() else {
+                return dispatch_message(message, dispatch_buffer);
+            };
+            let target_role = match source_role {
+                Role::Collector => InputRole::Mapper,
+                Role::Mapper => InputRole::Reducer,
+                Role::Reducer => return dispatch_message(message, dispatch_buffer),
+            };
+            let result = input_channels.borrow_mut().push_failure(
+                job_id,
+                target_role,
+                source_role,
+                failure.assignment_id(),
+                failure.error_code(),
+            );
+            input_result(job_id, message_type, result)
+        }
+        _ => dispatch_message(message, dispatch_buffer),
     }
 }
 
@@ -276,7 +361,9 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                     }
                 });
                 let task_completion = poll_fn(|cx| role_tasks.poll_next(cx));
-                let network_message = listener.recv(&mut recv_buf);
+                let network_message = listener.recv_when(|_connection, message| {
+                    accept_network_message(message, &mut recv_buf, &input_channels)
+                });
                 let event = select_either(
                     local_message,
                     select_either(task_completion, network_message),
@@ -331,7 +418,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                         continue;
                     }
                     Either::Right(Either::Right(network_result)) => {
-                        let (connection, kind) = match network_result {
+                        let (connection, message) = match network_result {
                             Ok(event) => event,
                             Err(error) => {
                                 log!("SpaceCoMP listener: {}", error)?;
@@ -339,9 +426,8 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                             }
                         };
                         let source = connection.sender();
-                        let len = match kind {
-                            RecvKind::Data(n) => n,
-                            RecvKind::Eos => {
+                        let len = match message {
+                            None => {
                                 let Some(index) = streams.iter().position(|stream| {
                                     stream.source == source
                                         && stream.connection_id == connection.id()
@@ -360,6 +446,34 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 }
                                 continue;
                             }
+                            Some(AcceptedMessage::Dispatch(len)) => len,
+                            Some(AcceptedMessage::Input {
+                                job_id,
+                                message_type,
+                                result,
+                            }) => {
+                                if result.is_ok() && input_role(message_type).is_some() {
+                                    if let Some(context) = streams.iter_mut().find(|stream| {
+                                        stream.source == source
+                                            && stream.connection_id == connection.id()
+                                    }) {
+                                        context.job_id = job_id;
+                                        context.data_type = message_type;
+                                    } else {
+                                        let _ = streams.push(StreamContext {
+                                            source,
+                                            connection_id: connection.id(),
+                                            job_id,
+                                            data_type: message_type,
+                                        });
+                                    }
+                                }
+                                if let Err(error) = result {
+                                    log!("SpaceCoMP: {}", error)?;
+                                }
+                                continue;
+                            }
+                            Some(AcceptedMessage::Ignore) => continue,
                         };
                         (source, Some(connection.id()), len, false)
                     }
@@ -373,14 +487,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                 };
                 let job_id = msg.job_id();
 
-                if !from_local
-                    && matches!(
-                        message_type,
-                        SpaceCompMessageType::CollectData
-                            | SpaceCompMessageType::MapData
-                            | SpaceCompMessageType::JobResult
-                    )
-                {
+                if !from_local && matches!(message_type, SpaceCompMessageType::JobResult) {
                     let Some(connection_id) = connection_id else {
                         continue;
                     };
@@ -812,5 +919,54 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
         dr.map_err(SpaceCompError::Transport)?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_message_waits_until_the_input_channel_has_space() {
+        let channels = RefCell::new(InputChannels::<
+            MAX_INPUT_CHANNELS,
+            MAX_INPUT_MESSAGES,
+            MAX_CHUNK_BYTES,
+        >::new());
+        channels.borrow_mut().open(7, InputRole::Mapper, 1).unwrap();
+        for _ in 0..MAX_INPUT_MESSAGES {
+            channels
+                .borrow_mut()
+                .push_data(7, InputRole::Mapper, b"queued")
+                .unwrap();
+        }
+
+        let mut message_buffer = [0u8; SpaceCompMessage::HEADER_SIZE + 4];
+        let message = SpaceCompMessage::builder()
+            .buffer(&mut message_buffer)
+            .message_type(SpaceCompMessageType::CollectData)
+            .job_id(7)
+            .payload_len(4)
+            .build()
+            .unwrap();
+        message.payload_mut().copy_from_slice(b"next");
+        let mut dispatch_buffer = [0u8; DISPATCH_BUF];
+
+        assert!(matches!(
+            accept_network_message(message.as_bytes(), &mut dispatch_buffer, &channels),
+            ReceiveDecision::Retry
+        ));
+
+        let mut received = [0u8; MAX_CHUNK_BYTES];
+        let mut receiver = ChannelRx::new(&channels, 7, InputRole::Mapper);
+        let len = futures::executor::block_on(receiver.recv(&mut received))
+            .unwrap()
+            .unwrap();
+        assert_eq!(len, 6);
+
+        assert!(matches!(
+            accept_network_message(message.as_bytes(), &mut dispatch_buffer, &channels),
+            ReceiveDecision::Accept(AcceptedMessage::Input { result: Ok(()), .. })
+        ));
     }
 }
