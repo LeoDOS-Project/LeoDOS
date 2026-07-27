@@ -193,10 +193,11 @@ fn run_app() -> ! {
                 .router_recv_topic(bindings::ROUTER_RECV_TOPICID as u16)
                 .build(),
         )
+        .pool(pool)
         .store(leodos_protocols::transport::srspp::dtn::NoStore)
         .reachable(leodos_protocols::transport::srspp::dtn::AlwaysReachable)
         .build()
-        .start(pool);
+        .start();
 }
 
 #[cfg(not(test))]

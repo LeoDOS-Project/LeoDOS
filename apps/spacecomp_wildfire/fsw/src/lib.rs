@@ -228,10 +228,11 @@ pub extern "C" fn SC_WILDFIRE_AppMain() {
                 .build(),
         )
         .app_fn(WildfireApp::new)
+        .pool(pool)
         .store(NoStore)
         .reachable(AlwaysReachable)
         .build()
-        .start(pool);
+        .start();
 }
 
 #[cfg(not(test))]

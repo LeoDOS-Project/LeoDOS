@@ -18,6 +18,7 @@
 //! SpaceCompNode::builder()
 //!     .app_fn(|| Ok(MyApp))
 //!     .config(config)
+//!     .pool(pool)
 //!     .build()
 //!     .start();
 //! ```

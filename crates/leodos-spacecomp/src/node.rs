@@ -113,6 +113,7 @@ struct StreamContext {
 pub struct SpaceCompNode<F, S: MessageStore = NoStore, R: Reachable = AlwaysReachable> {
     app_fn: F,
     config: SpaceCompConfig,
+    pool: MemPool,
     store: S,
     reachable: R,
 }
@@ -139,16 +140,12 @@ pub trait SpaceComp {
 
 impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
     /// Starts the node with default SRSPP buffer sizes.
-    ///
-    /// Takes ownership of `pool` -- the cFE memory pool used for
-    /// SRSPP buffers. The pool's lifetime is tied to this call,
-    /// which never returns.
-    pub fn start<A: SpaceComp>(self, pool: MemPool) -> !
+    pub fn start<A: SpaceComp>(self) -> !
     where
         F: FnOnce() -> Result<A, SpaceCompError>,
     {
         leodos_libcfs::runtime::Runtime::new().run(async {
-            if let Err(e) = self.run::<A, 8, 4096, 512, 8192, 4, 4>(pool).await {
+            if let Err(e) = self.run::<A, 8, 4096, 512, 8192, 4, 4>().await {
                 let _ = log!("SpaceCoMP node exited: {}", e);
             }
         })
@@ -165,16 +162,23 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
         const MAX_STREAMS: usize,
     >(
         self,
-        pool: MemPool,
     ) -> Result<(), SpaceCompError>
     where
         F: FnOnce() -> Result<A, SpaceCompError>,
     {
+        let SpaceCompNode {
+            app_fn,
+            config,
+            pool,
+            store,
+            reachable,
+        } = self;
+
         event::register(&[])?;
         log!("SpaceCoMP node starting")?;
 
         let scid = SpacecraftId::new(system::get_spacecraft_id());
-        let Some(address) = scid.to_address(self.config.num_orbits, self.config.num_sats) else {
+        let Some(address) = scid.to_address(config.num_orbits, config.num_sats) else {
             log!("Invalid spacecraft ID")?;
             return Ok(());
         };
@@ -182,13 +186,13 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             unreachable!()
         };
 
-        let recv_mid = MsgId::local_cmd(self.config.router_recv_topic);
-        let send_mid = MsgId::local_cmd(self.config.router_send_topic);
+        let recv_mid = MsgId::local_cmd(config.router_recv_topic);
+        let send_mid = MsgId::local_cmd(config.router_send_topic);
         let sb_link = SbDatalink::new("SPCOMP_ISL", 32, recv_mid, send_mid)?;
         let network = PointToPoint::new(sb_link);
 
-        let apid = self.config.apid;
-        let rto = self.config.rto_ms;
+        let apid = config.apid;
+        let rto = config.rto_ms;
 
         let sender_config = SenderConfig::builder()
             .source_address(address)
@@ -218,14 +222,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             MTU,
             MAX_TX,
             MAX_STREAMS,
-        > = SrsppEndpoint::new(
-            &pool,
-            BUF,
-            sender_config,
-            receiver_config,
-            self.store,
-            self.reachable,
-        )?;
+        > = SrsppEndpoint::new(&pool, BUF, sender_config, receiver_config, store, reachable)?;
 
         let mut listener = endpoint
             .listener()
@@ -233,8 +230,8 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
 
         system::wait_for_startup_sync(Duration::from_millis(10_000));
 
-        let mut app = (self.app_fn)()?;
-        let shell = self.config.shell();
+        let mut app = (app_fn)()?;
+        let shell = config.shell();
         let mut recv_buf = [0u8; DISPATCH_BUF];
         let mut msg_buf = [0u8; SpaceCompMessage::MAX_ASSIGN_SIZE];
 
