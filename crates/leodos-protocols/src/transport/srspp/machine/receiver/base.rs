@@ -4,7 +4,7 @@ use crate::network::spp::SequenceCount;
 pub struct ReceiverBase {
     /// Next expected sequence number.
     expected_seq: u16,
-    /// Bitmap of received out-of-order packets relative to `expected_seq`.
+    /// Received packets at `expected_seq + bit_position`.
     recv_bitmap: u16,
 }
 
@@ -40,16 +40,16 @@ impl ReceiverBase {
     /// Check if an out-of-order packet at `distance` is a duplicate.
     pub fn is_ooo_duplicate(&self, distance: u16) -> bool {
         debug_assert!(distance > 0);
-        let bit_pos = distance - 1;
-        let mask = 1u16 << bit_pos;
-        self.recv_bitmap & mask != 0
+        1u16.checked_shl(u32::from(distance))
+            .is_some_and(|mask| self.recv_bitmap & mask != 0)
     }
 
     /// Record receipt of an out-of-order packet in the bitmap.
     pub fn record_ooo(&mut self, distance: u16) {
         debug_assert!(distance > 0);
-        let bit_pos = distance - 1;
-        self.recv_bitmap |= 1u16 << bit_pos;
+        if let Some(mask) = 1u16.checked_shl(u32::from(distance)) {
+            self.recv_bitmap |= mask;
+        }
     }
 
     /// Advance `expected_seq` by one and shift the bitmap.

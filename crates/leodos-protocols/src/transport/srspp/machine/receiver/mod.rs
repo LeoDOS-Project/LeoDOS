@@ -242,6 +242,18 @@ pub trait ReceiverBackend: Sized {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "std")]
+    use crate::buffer_pool::HeapBufferPool;
+    #[cfg(feature = "std")]
+    use crate::transport::srspp::machine::sender::SenderActions;
+    #[cfg(feature = "std")]
+    use crate::transport::srspp::machine::sender::SenderConfig;
+    #[cfg(feature = "std")]
+    use crate::transport::srspp::machine::sender::SenderEvent;
+    #[cfg(feature = "std")]
+    use crate::transport::srspp::machine::sender::SenderMachine;
+    #[cfg(feature = "std")]
+    use crate::transport::srspp::packet::SrsppDataPacket;
 
     fn test_remote_address() -> Address {
         Address::satellite(1, 2)
@@ -349,7 +361,7 @@ mod tests {
             .unwrap();
         let r1 = ack.on_data(outcome, rx.expected_seq(), rx.recv_bitmap());
         assert!(!rx.has_message());
-        assert_eq!(r1.ack.map(|a| a.selective_bitmap), Some(0b0001));
+        assert_eq!(r1.ack.map(|a| a.selective_bitmap), Some(0b0010));
 
         rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[1])
             .unwrap();
@@ -578,5 +590,96 @@ mod tests {
         rx.handle_data(SequenceCount::from(2), SequenceFlag::Unsegmented, &big)
             .unwrap();
         assert!(rx.has_message());
+    }
+
+    #[test]
+    fn packed_receiver_retains_out_of_order_payload_across_later_gap() {
+        let mut rx: PackedReceiver<4, 16, 16> = PackedReceiver::new();
+        let mut ack_state = AckState::new(&make_config(), test_remote_address());
+
+        let outcome = rx
+            .handle_data(SequenceCount::from(2), SequenceFlag::Continuation, b"C")
+            .unwrap();
+        let ack = ack_state
+            .on_data(outcome, rx.expected_seq(), rx.recv_bitmap())
+            .ack
+            .unwrap();
+        assert_eq!(ack.selective_bitmap, 1 << 2);
+
+        rx.handle_data(SequenceCount::from(0), SequenceFlag::First, b"A")
+            .unwrap();
+        rx.handle_data(SequenceCount::from(3), SequenceFlag::Last, b"D")
+            .unwrap();
+        rx.handle_data(SequenceCount::from(1), SequenceFlag::Continuation, b"B")
+            .unwrap();
+
+        assert_eq!(rx.take_message(), Some(b"ABCD".as_slice()));
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn selective_ack_bitmap_matches_sender_for_every_position() {
+        let pool = HeapBufferPool::new(512);
+        let sender_config = SenderConfig {
+            source_address: test_remote_address(),
+            apid: Apid::new(0x42).unwrap(),
+            function_code: 0,
+            rto_ticks: 100,
+            max_retransmits: 3,
+            header_overhead: SrsppDataPacket::HEADER_SIZE,
+        };
+        let mut sender: SenderMachine<'_, HeapBufferPool, 16, 64> =
+            SenderMachine::new(sender_config, &pool, 256).unwrap();
+        let mut sender_actions = SenderActions::new();
+
+        for seq in 0..16 {
+            sender
+                .handle(
+                    SenderEvent::SendRequest {
+                        target: Address::satellite(1, 1),
+                        data: &[seq as u8],
+                    },
+                    &mut sender_actions,
+                )
+                .unwrap();
+            sender.mark_transmitted(SequenceCount::from(seq));
+        }
+
+        let mut receiver: PackedReceiver<16, 64, 64> = PackedReceiver::new();
+        let mut ack_state = AckState::new(&make_config(), test_remote_address());
+        let mut latest_ack = None;
+
+        for seq in 1..16 {
+            let outcome = receiver
+                .handle_data(
+                    SequenceCount::from(seq),
+                    SequenceFlag::Unsegmented,
+                    &[seq as u8],
+                )
+                .unwrap();
+            latest_ack = ack_state
+                .on_data(outcome, receiver.expected_seq(), receiver.recv_bitmap())
+                .ack;
+        }
+
+        let ack = latest_ack.unwrap();
+        assert_eq!(ack.cumulative_ack.value(), SequenceCount::MAX);
+        assert_eq!(ack.selective_bitmap, u16::MAX & !1);
+
+        sender_actions.clear();
+        sender
+            .handle(
+                SenderEvent::AckReceived {
+                    cumulative_ack: ack.cumulative_ack,
+                    selective_bitmap: ack.selective_bitmap,
+                },
+                &mut sender_actions,
+            )
+            .unwrap();
+
+        assert!(sender.get_payload(SequenceCount::from(0)).is_some());
+        for seq in 1..16 {
+            assert!(sender.get_payload(SequenceCount::from(seq)).is_none());
+        }
     }
 }

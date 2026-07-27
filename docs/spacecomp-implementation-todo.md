@@ -150,28 +150,28 @@ constants.
 
 ## Packed Receiver Retention
 
-`PackedReceiver::deliver_buffered()` clears its temporary byte storage after it
-processes an in-order packet, even when a later out-of-order packet remains
-stored. A later packet can reuse those bytes and overwrite the payload of the
-acknowledged packet.
+`PackedReceiver::deliver_buffered()` previously cleared its temporary byte
+storage after it processed an in-order packet, even when a later out-of-order
+packet remained stored. A later packet could reuse those bytes and overwrite
+the payload of the acknowledged packet.
 
-- [ ] Preserve every out-of-order payload until it has been appended to the
+- [x] Preserve every out-of-order payload until it has been appended to the
   reassembly buffer.
 - [ ] Derive temporary storage capacity from the receive window and maximum
   packet payload.
-- [ ] Add a test with two missing packets, where a saved payload must survive
+- [x] Add a test with two missing packets, where a saved payload must survive
   the arrival of a later out-of-order packet.
 
 ## Selective ACK Bitmap
 
 The selective bitmap represents the 16 sequence counts immediately after the
-cumulative ACK. The receiver currently places an out-of-order packet one bit
-earlier than the sender expects, so the sender associates that bit with the
+cumulative ACK. The receiver previously placed an out-of-order packet one bit
+earlier than the sender expected, so the sender associated that bit with the
 wrong sequence count.
 
-- [ ] Make the sender and receiver use the same sequence count for each bitmap
+- [x] Make the sender and receiver use the same sequence count for each bitmap
   position.
-- [ ] Test selective acknowledgments with one or more gaps before received
+- [x] Test selective acknowledgments with one or more gaps before received
   packets.
 
 ## Completed Message Retention

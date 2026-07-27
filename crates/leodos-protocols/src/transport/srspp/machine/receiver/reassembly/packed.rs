@@ -100,7 +100,10 @@ impl<const WIN: usize, const BUF: usize, const REASM: usize> ReceiverBackend
 
         let progressed = self.base.expected_seq_raw() != seq_before;
         let has_gap = self.occupied.any();
-        Ok(DataOutcome { progressed, has_gap })
+        Ok(DataOutcome {
+            progressed,
+            has_gap,
+        })
     }
 
     fn skip_gap(&mut self) -> Result<GapOutcome, ReceiverError> {
@@ -184,7 +187,6 @@ impl<const WIN: usize, const BUF: usize, const REASM: usize> PackedReceiver<WIN,
             }
 
             let meta = self.slot_meta[idx];
-            self.occupied.clear(idx);
 
             let mut temp = [0u8; REASM];
             let len = meta.len.min(REASM);
@@ -198,9 +200,12 @@ impl<const WIN: usize, const BUF: usize, const REASM: usize> PackedReceiver<WIN,
             if !skip_overwrite {
                 self.deliver_packet(meta.flags, &temp[..len])?;
             }
+            self.occupied.clear(idx);
             self.base.advance();
         }
-        self.slab.clear();
+        if !self.occupied.any() {
+            self.slab.clear();
+        }
         Ok(())
     }
 
