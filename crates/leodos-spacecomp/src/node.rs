@@ -194,7 +194,6 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             .apid(apid)
             .function_code(0)
             .rto_ticks(rto)
-            .max_retransmits(3)
             .header_overhead(SrsppDataPacket::HEADER_SIZE)
             .build();
 

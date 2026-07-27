@@ -205,17 +205,16 @@ queued.
 ## Reliable Retransmission Default
 
 The document specifies that SRSPP retransmits an unacknowledged packet until it
-is acknowledged unless a mission configures a finite limit. The implementation
-currently configures SpaceCoMP to stop after three retransmissions. Failure at
-that limit is logged by one driver and ignored by the other instead of being
-returned to the sender.
+is acknowledged unless a mission configures a finite limit. Unlimited
+retransmission is now the default, and both drivers return an error when a
+configured finite limit is reached.
 
-- [ ] Represent the retransmission limit as optional, with no limit by default.
-- [ ] Remove the three-retransmission limit from the SpaceCoMP configuration.
-- [ ] Prevent the retransmission counter from overflowing when no limit is set.
-- [ ] Return a delivery error to the sender when a configured finite limit is
+- [x] Represent the retransmission limit as optional, with no limit by default.
+- [x] Remove the three-retransmission limit from the SpaceCoMP configuration.
+- [x] Prevent the retransmission counter from overflowing when no limit is set.
+- [x] Return a delivery error to the sender when a configured finite limit is
   reached.
-- [ ] Test unlimited retransmissions and error propagation for a finite limit.
+- [x] Test unlimited retransmissions and error propagation for a finite limit.
 
 ## Sequence Counts and End of Stream
 

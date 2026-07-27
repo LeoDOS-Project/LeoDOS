@@ -234,10 +234,9 @@ impl<
                     self.retransmit_timers.remove(&seq.value());
                 }
                 SenderAction::PacketLost { seq } => {
-                    eprintln!(
-                        "srspp: Packet {} lost after max retransmits",
-                        seq.value()
-                    );
+                    return Err(SrsppError::DeliveryFailed {
+                        sequence: seq.value(),
+                    });
                 }
                 SenderAction::SpaceAvailable { .. } => {}
                 SenderAction::MessageLost => {

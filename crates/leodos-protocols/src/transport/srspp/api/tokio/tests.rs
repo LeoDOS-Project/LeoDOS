@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 use tokio::time::Duration;
 use tokio::time::Instant;
 
-use super::{SrsppReceiver, SrsppSender};
+use super::{SrsppError, SrsppReceiver, SrsppSender};
 
 const SRSPP_WIN: usize = 8;
 const SRSPP_BUF: usize = 4096;
@@ -39,7 +39,7 @@ fn sender_config(source: Address) -> SenderConfig {
         apid: Apid::new(APID).unwrap(),
         function_code: 0,
         rto_ticks: RTO_MS,
-        max_retransmits: 3,
+        max_retransmits: Some(3),
         header_overhead: SrsppDataPacket::HEADER_SIZE,
     }
 }
@@ -135,6 +135,32 @@ async fn srspp_one_way_delivery() {
     assert_eq!(received.as_slice(), message);
 }
 
+#[tokio::test]
+async fn finite_retransmission_limit_is_returned_to_the_sender() {
+    let (link_a, _link_b) = MockLink::pair();
+    let pool_a = pool();
+    let mut config = sender_config(SAT_A);
+    config.rto_ticks = 1;
+    config.max_retransmits = Some(0);
+
+    let mut sender: SrsppSender<_, _, _, SRSPP_WIN, SRSPP_MTU> = SrsppSender::new(
+        config,
+        link_a,
+        FixedRto::new(1),
+        TICKS_PER_SEC,
+        &pool_a,
+        SRSPP_BUF,
+    )
+    .unwrap();
+
+    sender.send(SAT_B, &b"unacknowledged"[..]).await.unwrap();
+    let error = sender.flush().await.unwrap_err();
+    assert!(matches!(
+        error,
+        SrsppError::DeliveryFailed { sequence: 0 }
+    ));
+}
+
 /// Two independent SRSPP streams (one per direction). A sends a request, B echoes,
 /// A receives the reply. The roundtrip must complete well under SRSPP RTO so we'd
 /// notice if the driver ever stalls between request handling and reply send.
@@ -177,13 +203,21 @@ async fn srspp_request_reply_roundtrip() {
         a_send.send(SAT_B, request).await.unwrap();
         a_send.flush().await.unwrap();
         let mut buf = [0u8; 8192];
-        let len = a_recv.recv(&mut buf).await.unwrap();
+        let len = a_recv
+            .recv(&mut buf)
+            .await
+            .unwrap()
+            .expect("unexpected EOS");
         (buf[..len].to_vec(), started.elapsed())
     };
 
     let b_task = async {
         let mut buf = [0u8; 8192];
-        let len = b_recv.recv(&mut buf).await.unwrap();
+        let len = b_recv
+            .recv(&mut buf)
+            .await
+            .unwrap()
+            .expect("unexpected EOS");
         let got = buf[..len].to_vec();
         b_send.send(SAT_A, reply).await.unwrap();
         b_send.flush().await.unwrap();
@@ -248,7 +282,11 @@ async fn dtn_reachable_target_sends_immediately() {
     };
     let recv = async {
         let mut buf = [0u8; 64];
-        let len = receiver.recv(&mut buf).await.unwrap();
+        let len = receiver
+            .recv(&mut buf)
+            .await
+            .unwrap()
+            .expect("unexpected EOS");
         buf[..len].to_vec()
     };
     let ((), got) = tokio::join!(send, recv);
@@ -324,7 +362,11 @@ async fn dtn_drains_on_reachability_change() {
         let mut buf = [0u8; 64];
         let mut out = Vec::new();
         for _ in 0..4 {
-            let len = receiver.recv(&mut buf).await.unwrap();
+            let len = receiver
+                .recv(&mut buf)
+                .await
+                .unwrap()
+                .expect("unexpected EOS");
             out.push(buf[..len].to_vec());
         }
         out

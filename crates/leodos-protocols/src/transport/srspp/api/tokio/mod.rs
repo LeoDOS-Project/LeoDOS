@@ -66,6 +66,12 @@ pub enum SrsppError {
     /// Receiver error.
     #[error(transparent)]
     ReceiverError(#[from] ReceiverError),
+    /// A packet was not acknowledged before the configured retransmission limit.
+    #[error("delivery failed for sequence count {sequence}")]
+    DeliveryFailed {
+        /// Sequence count of the packet that reached the limit.
+        sequence: u16,
+    },
 }
 
 /// Converts a tick count to a `Duration` given the tick rate.

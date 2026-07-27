@@ -183,7 +183,9 @@ pub struct SenderConfig {
     /// Retransmission timeout in ticks.
     pub rto_ticks: u32,
     /// Maximum number of retransmission attempts per packet.
-    pub max_retransmits: u8,
+    ///
+    /// `None` retransmits until the packet is acknowledged.
+    pub max_retransmits: Option<u8>,
     /// Total header overhead per packet in bytes.
     pub header_overhead: usize,
 }
@@ -567,13 +569,18 @@ impl<'pool, P: BufferPool + 'pool, const WIN: usize, const MTU: usize>
 
         for i in 0..self.meta.len() {
             if self.meta[i].state == SlotState::AwaitingAck && self.meta[i].seq == seq_val {
-                if self.meta[i].retransmit_count >= self.config.max_retransmits {
+                if self
+                    .config
+                    .max_retransmits
+                    .is_some_and(|limit| self.meta[i].retransmit_count >= limit)
+                {
                     actions.push(SenderAction::PacketLost { seq });
                     lost_segmented = self.meta[i].is_segmented;
                     self.meta[i].state = SlotState::Empty;
                 } else {
                     self.meta[i].state = SlotState::PendingTransmit;
-                    self.meta[i].retransmit_count += 1;
+                    self.meta[i].retransmit_count =
+                        self.meta[i].retransmit_count.saturating_add(1);
                     actions.push(SenderAction::Transmit {
                         seq,
                         rto_ticks: self.config.rto_ticks,
@@ -681,7 +688,7 @@ mod tests {
             apid: Apid::new(0x42).unwrap(),
             function_code: 0,
             rto_ticks: 100,
-            max_retransmits: 3,
+            max_retransmits: Some(3),
             header_overhead: SrsppDataPacket::HEADER_SIZE,
         }
     }
@@ -865,6 +872,53 @@ mod tests {
                 .any(|a| matches!(a, SenderAction::PacketLost { seq } if seq.value() == 0))
         );
         assert!(sender.is_idle());
+    }
+
+    #[test]
+    fn unlimited_retransmissions_do_not_overflow_or_drop_the_packet() {
+        let pool = HeapBufferPool::new(4096 + 64);
+        let mut config = make_config();
+        config.max_retransmits = None;
+        let mut sender: SenderMachine<'_, HeapBufferPool, 8, 512> =
+            SenderMachine::new(config, &pool, 4096).unwrap();
+        let mut actions = SenderActions::new();
+
+        sender
+            .handle(
+                SenderEvent::SendRequest {
+                    target: target(),
+                    data: &[1, 2, 3],
+                },
+                &mut actions,
+            )
+            .unwrap();
+        actions.clear();
+        sender.mark_transmitted(SequenceCount::from(0));
+
+        for _ in 0..300 {
+            sender
+                .handle(
+                    SenderEvent::RetransmitTimeout {
+                        seq: SequenceCount::from(0),
+                    },
+                    &mut actions,
+                )
+                .unwrap();
+            assert!(
+                actions
+                    .iter()
+                    .any(|a| matches!(a, SenderAction::Transmit { seq, .. } if seq.value() == 0))
+            );
+            assert!(
+                !actions
+                    .iter()
+                    .any(|a| matches!(a, SenderAction::PacketLost { .. }))
+            );
+            actions.clear();
+            sender.mark_transmitted(SequenceCount::from(0));
+        }
+
+        assert!(!sender.is_idle());
     }
 
     #[test]

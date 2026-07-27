@@ -625,7 +625,7 @@ mod tests {
             apid: Apid::new(0x42).unwrap(),
             function_code: 0,
             rto_ticks: 100,
-            max_retransmits: 3,
+            max_retransmits: Some(3),
             header_overhead: SrsppDataPacket::HEADER_SIZE,
         };
         let mut sender: SenderMachine<'_, HeapBufferPool, 16, 64> =

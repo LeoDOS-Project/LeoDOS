@@ -67,7 +67,7 @@ fn sender_config(addr: Address) -> SenderConfig {
         message_id: 0,
         action_code: 0,
         rto_ticks: 1000,
-        max_retransmits: 3,
+        max_retransmits: Some(3),
         header_overhead: leodos_protocols::transport::srspp::packet::SrsppDataPacket::HEADER_SIZE,
     }
 }

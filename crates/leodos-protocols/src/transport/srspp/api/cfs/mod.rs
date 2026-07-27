@@ -34,6 +34,12 @@ pub enum TransportError<E> {
     /// A packet could not be built or parsed.
     #[error(transparent)]
     Packet(#[from] packet::SrsppPacketError),
+    /// A packet was not acknowledged before the configured retransmission limit.
+    #[error("delivery failed for sequence count {sequence}")]
+    DeliveryFailed {
+        /// Sequence count of the packet that reached the limit.
+        sequence: u16,
+    },
 }
 
 /// Fixed-capacity set of retransmission timers keyed by sequence number.

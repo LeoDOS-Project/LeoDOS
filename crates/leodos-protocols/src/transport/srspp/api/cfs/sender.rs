@@ -123,9 +123,12 @@ where
             SenderAction::StopTimer { seq } => {
                 sender.with_mut(|s| s.timers.stop(seq));
             }
-            SenderAction::PacketLost { .. }
-            | SenderAction::SpaceAvailable { .. }
-            | SenderAction::MessageLost => {
+            SenderAction::PacketLost { seq } => {
+                return Err(TransportError::DeliveryFailed {
+                    sequence: seq.value(),
+                });
+            }
+            SenderAction::SpaceAvailable { .. } | SenderAction::MessageLost => {
                 // No driver-side effect; producers can observe via
                 // is_idle / available_window / has_message_lost
                 // queries on the handle.
