@@ -11,7 +11,7 @@ fn main() {
         .clang_arg(format!("-I{build_dir}/inc"))
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()));
 
-    for app in ["router"] {
+    for app in ["router_udp"] {
         let config_dir = apps_dir.join(app).join("config");
         if let Ok(headers) = std::fs::read_dir(&config_dir) {
             for header in headers.flatten() {
