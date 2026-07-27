@@ -4,7 +4,6 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
-
     let apps_dir = PathBuf::from("../..");
     let build_dir = env::var("BUILD_DIR").unwrap_or_default();
     let out_dir = env::var("OUT_DIR").unwrap();
@@ -12,7 +11,7 @@ fn main() {
         .clang_arg(format!("-I{build_dir}/inc"))
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()));
 
-    for app in ["spacecomp_wildfire", "router"] {
+    for app in ["spacecomp_wildfire", "router_udp"] {
         let config_dir = apps_dir.join(app).join("config");
         if let Ok(headers) = std::fs::read_dir(&config_dir) {
             for header in headers.flatten() {

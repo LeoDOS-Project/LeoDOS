@@ -12,7 +12,7 @@ fn main() {
         ))
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()));
 
-    for app in ["spacecomp_wordcount", "router"] {
+    for app in ["spacecomp_wordcount", "router_udp"] {
         let config_dir = apps_dir.join(app).join("config");
         if let Ok(headers) = std::fs::read_dir(&config_dir) {
             for header in headers.flatten() {
