@@ -15,9 +15,9 @@ pub use assignment::hungarian::Hungarian;
 pub use assignment::lapjv::JonkerVolgenant;
 pub use assignment::{Bounded, Solver};
 pub use cost::hop_distance;
-pub use distance::CostModel;
 pub use distance::manhattan::ManhattanCost;
 pub use distance::spacecomp::SpaceCompCost;
+pub use distance::CostModel;
 pub use leodos_protocols::network::isl::aoi::Aoi;
 
 use heapless::Vec;
@@ -73,12 +73,13 @@ impl Job {
             .geo_to_grid_aoi(&self.geo_aoi())
             .ok_or("failed to compute grid AOI")?;
 
-        let mappers = select_mappers::<N>(shell, &grid_aoi);
-        if mappers.len() < collectors.len() {
+        let candidate_mappers = select_mappers::<N>(shell, &grid_aoi);
+        if candidate_mappers.len() < collectors.len() {
             return Err("not enough mapper nodes for collectors");
         }
 
-        let assignment = solve_assignment::<N>(shell, &collectors, &mappers, self)?;
+        let (mappers, assignment) =
+            solve_assignment::<N>(shell, &collectors, &candidate_mappers, self)?;
 
         let reducer = match self.reducer_placement() {
             ReducerPlacement::LineOfSight => los_node,
@@ -138,7 +139,7 @@ fn solve_assignment<const N: usize>(
     collectors: &Vec<Point, N>,
     mappers: &Vec<Point, N>,
     job: &Job,
-) -> Result<Vec<usize, N>, &'static str> {
+) -> Result<(Vec<Point, N>, Vec<usize, N>), &'static str> {
     const MAX: usize = 64;
 
     if collectors.len() > MAX || mappers.len() > MAX {
@@ -150,31 +151,54 @@ fn solve_assignment<const N: usize>(
         ..Default::default()
     };
 
-    let mut cost_matrix = [[0u64; MAX]; MAX];
+    let mut cost_matrix = [[0i128; MAX]; MAX];
     for (i, &collector) in collectors.iter().enumerate() {
         for (j, &mapper) in mappers.iter().enumerate() {
-            cost_matrix[i][j] = cost_model.cost(&shell.torus, collector, mapper);
+            cost_matrix[i][j] = cost_model.cost(&shell.torus, collector, mapper) as i128;
         }
     }
 
     let raw = match job.solver() {
         AssignmentSolver::Hungarian => {
-            let mut s = Hungarian::<u64, MAX>::new();
-            s.solve(&cost_matrix, collectors.len())
+            let mut s = Hungarian::<i128, MAX>::new();
+            s.solve(&cost_matrix, mappers.len())
         }
         AssignmentSolver::JonkerVolgenant => {
-            let mut s = JonkerVolgenant::<u64, MAX>::new();
-            s.solve(&cost_matrix, collectors.len())
+            let mut s = JonkerVolgenant::<i128, MAX>::new();
+            s.solve(&cost_matrix, mappers.len())
         }
     };
 
-    let mut result = Vec::new();
-    for &idx in &raw {
-        if result.push(idx).is_err() {
+    let mut selected_mappers = Vec::new();
+    let mut selected_indices: Vec<usize, N> = Vec::new();
+    let mut assignment = Vec::new();
+
+    for &candidate_idx in raw.iter().take(collectors.len()) {
+        if candidate_idx >= mappers.len() {
+            return Err("assignment solver returned an invalid mapper");
+        }
+
+        let selected_idx = if let Some(idx) = selected_indices
+            .iter()
+            .position(|&idx| idx == candidate_idx)
+        {
+            idx
+        } else {
+            selected_indices
+                .push(candidate_idx)
+                .map_err(|_| "selected mapper list exceeds capacity")?;
+            selected_mappers
+                .push(mappers[candidate_idx])
+                .map_err(|_| "selected mapper list exceeds capacity")?;
+            selected_mappers.len() - 1
+        };
+
+        if assignment.push(selected_idx).is_err() {
             return Err("assignment result exceeds capacity");
         }
     }
-    Ok(result)
+
+    Ok((selected_mappers, assignment))
 }
 
 #[cfg(test)]
@@ -272,8 +296,46 @@ mod tests {
 
         let p = result.unwrap();
         assert!(!p.collectors.is_empty());
-        assert!(p.mappers.len() >= p.collectors.len());
+        assert_eq!(p.mappers.len(), p.collectors.len());
         assert_eq!(p.assignment.len(), p.collectors.len());
+        assert!(
+            (0..p.mappers.len()).all(|mapper| p.assignment.contains(&mapper)),
+            "every selected mapper must receive a collector assignment"
+        );
+    }
+
+    #[test]
+    fn test_assignment_considers_all_mapper_candidates() {
+        let shell = Shell::new(Torus::new(8, 8), 550_000.0, 87.0);
+        let collectors: Vec<Point, 4> =
+            Vec::from_slice(&[Point::new(0, 0), Point::new(0, 1)]).unwrap();
+        let candidates: Vec<Point, 4> = Vec::from_slice(&[
+            Point::new(4, 4),
+            Point::new(3, 3),
+            Point::new(0, 0),
+            Point::new(0, 1),
+        ])
+        .unwrap();
+
+        for solver in [
+            AssignmentSolver::Hungarian,
+            AssignmentSolver::JonkerVolgenant,
+        ] {
+            let job = Job::builder()
+                .geo_aoi(GeoAoi::new(
+                    LatLon::new(10.0, -5.0),
+                    LatLon::new(-10.0, 5.0),
+                ))
+                .data_volume_bytes(1_000_000)
+                .solver(solver)
+                .build();
+
+            let (mappers, assignment) =
+                solve_assignment(shell, &collectors, &candidates, &job).unwrap();
+
+            assert_eq!(mappers.as_slice(), collectors.as_slice());
+            assert_eq!(assignment.as_slice(), &[0, 1]);
+        }
     }
 
     #[test]

@@ -7,10 +7,10 @@ use core::f32::consts::PI;
 
 use heapless::Vec;
 
+use super::aoi::Aoi;
 use super::geo::{Ecef, GeoAoi, LatLon};
 use super::shell::Shell;
 use super::torus::Point;
-use super::aoi::Aoi;
 
 /// Sidereal day in seconds (Earth's rotation period relative
 /// to the stars).
@@ -35,11 +35,11 @@ impl Projection {
     /// - Latitude: `arcsin(sin(i) * sin(ν))`
     /// - Longitude: `Ω + atan2(cos(i) * sin(ν), cos(ν))`
     pub fn nadir(&self, point: Point) -> LatLon {
-        let num_planes = self.shell.torus.num_sats as f32;
-        let sats_per_plane = self.shell.torus.num_orbs as f32;
+        let num_planes = self.shell.torus.num_orbs as f32;
+        let sats_per_plane = self.shell.torus.num_sats as f32;
 
-        let raan = 2.0 * PI * (point.sat as f32) / num_planes;
-        let true_anomaly = 2.0 * PI * (point.orb as f32) / sats_per_plane;
+        let raan = 2.0 * PI * (point.orb as f32) / num_planes;
+        let true_anomaly = 2.0 * PI * (point.sat as f32) / sats_per_plane;
 
         let sin_i = libm::sinf(self.shell.inclination_rad);
         let cos_i = libm::cosf(self.shell.inclination_rad);
@@ -82,11 +82,11 @@ impl Projection {
     /// constellation snapshot from `nadir()`). Accounts for
     /// both orbital motion and Earth rotation.
     pub fn satellite_ecef(&self, point: Point, time_s: f32) -> Ecef {
-        let num_planes = self.shell.torus.num_sats as f32;
-        let sats_per_plane = self.shell.torus.num_orbs as f32;
+        let num_planes = self.shell.torus.num_orbs as f32;
+        let sats_per_plane = self.shell.torus.num_sats as f32;
 
-        let raan = 2.0 * PI * (point.sat as f32) / num_planes;
-        let base_anomaly = 2.0 * PI * (point.orb as f32) / sats_per_plane;
+        let raan = 2.0 * PI * (point.orb as f32) / num_planes;
+        let base_anomaly = 2.0 * PI * (point.sat as f32) / sats_per_plane;
         let mean_motion = 2.0 * PI / self.shell.orbital_period_s();
         let true_anomaly = base_anomaly + mean_motion * time_s;
 
@@ -195,9 +195,31 @@ mod tests {
         let shell = Shell::new(torus, 550_000.0, 87.0);
         let proj = Projection::new(shell);
 
-        // y=5 out of 20 → true anomaly = 90° → near max latitude
-        let pos = proj.nadir(Point::new(5, 0));
+        // Satellite 18 of 72 has a true anomaly of 90 degrees.
+        let pos = proj.nadir(Point::new(0, 18));
         assert!(pos.lat_deg > 80.0, "lat={}", pos.lat_deg);
+    }
+
+    #[test]
+    fn test_nadir_uses_orbit_and_satellite_axes() {
+        let torus = Torus::new(4, 8);
+        let shell = Shell::new(torus, 550_000.0, 87.0);
+        let proj = Projection::new(shell);
+
+        let next_plane = proj.nadir(Point::new(1, 0));
+        assert!(next_plane.lat_deg.abs() < 0.1, "lat={}", next_plane.lat_deg);
+        assert!(
+            (next_plane.lon_deg - 90.0).abs() < 0.1,
+            "lon={}",
+            next_plane.lon_deg
+        );
+
+        let quarter_orbit = proj.nadir(Point::new(0, 2));
+        assert!(
+            quarter_orbit.lat_deg > 80.0,
+            "lat={}",
+            quarter_orbit.lat_deg
+        );
     }
 
     #[test]

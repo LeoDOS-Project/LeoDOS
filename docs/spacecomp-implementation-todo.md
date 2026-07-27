@@ -237,11 +237,11 @@ next sequence count and is retransmitted until acknowledged.
 Review of the planner found three differences from the design described in the
 report.
 
-- [ ] Correct the AOI projection so orbital-plane and satellite indices use
+- [x] Correct the AOI projection so orbital-plane and satellite indices use
   the axes described by the constellation grid.
-- [ ] Assign only Mapper satellites that receive at least one Collector
+- [x] Assign only Mapper satellites that receive at least one Collector
   assignment.
-- [ ] Include the Map and Reduce reduction factors in the estimated
+- [x] Include the Map and Reduce reduction factors in the estimated
   communication volume and job cost.
 
 ## Transfer Frames

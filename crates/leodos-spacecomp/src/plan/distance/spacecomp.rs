@@ -101,15 +101,42 @@ impl SpaceCompCost {
     /// First term is propagation delay (speed of light).
     /// Second term is transfer time based on Shannon channel capacity.
     fn transmission_time_us(&self, distance_m: f32, volume_bytes: u64) -> u64 {
-        let propagation_us = (distance_m / Self::SPEED_OF_LIGHT_M_PER_S) * 1e6;
+        let propagation_us = (distance_m as f64 / Self::SPEED_OF_LIGHT_M_PER_S as f64) * 1e6;
 
-        let snr = self.snr(distance_m);
-        let capacity_bps = self.bandwidth_hz as f32 * libm::log2f(1.0 + snr);
-        let volume_bits = volume_bytes as f32 * 8.0;
+        let snr = self.snr(distance_m) as f64;
+        let capacity_bps = self.bandwidth_hz as f64 * libm::log2(1.0 + snr);
+        let volume_bits = volume_bytes as f64 * 8.0;
         let transfer_s = volume_bits / capacity_bps;
         let transfer_us = transfer_s * 1e6;
 
         (propagation_us + transfer_us) as u64
+    }
+
+    /// Computes the communication cost between two points for a given data volume.
+    pub fn communication_cost(
+        &self,
+        torus: &Torus,
+        from: Point,
+        to: Point,
+        volume_bytes: u64,
+    ) -> u64 {
+        let dx = torus
+            .distance_sat(from, to)
+            .min(torus.distance_sat(to, from));
+        let dy = torus
+            .distance_orb(from, to)
+            .min(torus.distance_orb(to, from));
+        let hops = (dx + dy) as u64;
+
+        if hops == 0 {
+            return 0;
+        }
+
+        let distance_m = hops.saturating_mul(self.inter_satellite_distance_m);
+        let transmission_us = self.transmission_time_us(distance_m as f32, volume_bytes);
+
+        hops.saturating_mul(self.hop_overhead_us)
+            .saturating_add(transmission_us)
     }
 }
 
@@ -117,20 +144,8 @@ impl CostModel for SpaceCompCost {
     type Cost = u64;
 
     fn cost(&self, torus: &Torus, task: Point, processor: Point) -> u64 {
-        let dx = torus.distance_sat(task, processor).min(torus.distance_sat(processor, task));
-        let dy = torus.distance_orb(task, processor).min(torus.distance_orb(processor, task));
-        let hops = (dx + dy) as u64;
-
-        if hops == 0 {
-            return self.processing_time_us;
-        }
-
-        let distance_m = hops * self.inter_satellite_distance_m;
-        let transmission_us = self.transmission_time_us(distance_m as f32, self.data_volume_bytes);
-
         self.processing_time_us
-            .saturating_add(hops.saturating_mul(self.hop_overhead_us))
-            .saturating_add(transmission_us)
+            .saturating_add(self.communication_cost(torus, task, processor, self.data_volume_bytes))
     }
 }
 
@@ -161,7 +176,12 @@ mod tests {
         let cost_near = cost_model.cost(&torus, origin, near);
         let cost_far = cost_model.cost(&torus, origin, far);
 
-        assert!(cost_far > cost_near, "far={} should be > near={}", cost_far, cost_near);
+        assert!(
+            cost_far > cost_near,
+            "far={} should be > near={}",
+            cost_far,
+            cost_near
+        );
     }
 
     #[test]

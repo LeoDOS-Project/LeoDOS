@@ -44,3 +44,7 @@ impl Bounded for i32 {
 impl Bounded for i64 {
     const MAX: Self = i64::MAX / 2;
 }
+
+impl Bounded for i128 {
+    const MAX: Self = i128::MAX / 2;
+}
