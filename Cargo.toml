@@ -16,7 +16,7 @@ members = [
     "apps/gossip/fsw",
     "apps/nos3_demo/fsw",
     "apps/ping/fsw",
-    "apps/router/fsw",
+    "apps/router_udp/fsw",
     "apps/sample_rust_app/fsw",
     "apps/sb_echo/fsw",
     "apps/sch_lab/fsw",

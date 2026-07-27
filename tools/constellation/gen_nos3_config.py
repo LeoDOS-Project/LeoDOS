@@ -272,7 +272,7 @@ def write_router_ground_table(
     """Writes the runtime router ground table consumed by cFS.
 
     Layout must match `RouterGroundTable_t` in
-    `apps/router/fsw/tables/router_ground.h` on little-endian x86_64.
+    `apps/router_udp/fsw/tables/router_ground.h` on little-endian x86_64.
     """
     max_stations = 4
     if not 0 <= station_id <= 255:

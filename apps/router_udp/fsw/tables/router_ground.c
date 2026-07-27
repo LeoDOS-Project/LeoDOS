@@ -4,7 +4,7 @@
 /* Compile-time defaults. The runtime override file written by
  * leo-viz (`router_ground.bin`) supersedes these values at startup.
  * Keep the constellation fields in sync with `DEFAULT_NUM_*` in
- * `apps/router/fsw/src/lib.rs`.
+ * `apps/router_udp/fsw/src/lib.rs`.
  *
  * Ground stations are mission/runtime configuration, so the default
  * table intentionally starts empty. With no configured station, the

@@ -290,7 +290,7 @@ when walker-delta needs to express something netem can't.
 
 All apps remain byte-identical at the source level.
 
-- **Router** (`apps/router`): unchanged. Calls `hwlib`
+- **Router** (`apps/router_udp`): unchanged. Calls `hwlib`
   ISL-link-status; bridge backend feeds it walker-delta data.
 - **Ping** (`apps/ping`): unchanged.
 - **SB Echo** (`apps/sb_echo`): unchanged.

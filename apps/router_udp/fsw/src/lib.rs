@@ -65,9 +65,16 @@ const ROUTER_FORWARD_EID: u16 = 100;
 const ROUTER_GROUND_MAX_STATIONS: usize = bindings::ROUTER_MAX_GROUND_STATIONS as usize;
 
 /// Mirrors `RouterGroundEntry_t` in
-/// `apps/router/fsw/tables/router_ground.h`.
+/// `apps/router_udp/fsw/tables/router_ground.h`.
 #[repr(C)]
-#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::KnownLayout, zerocopy::Immutable)]
+#[derive(
+    Clone,
+    Copy,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
 struct RouterGroundEntry {
     station_id: u8,
     _pad: [u8; 3],
@@ -81,7 +88,14 @@ struct RouterGroundEntry {
 /// `/cf/router_ground.tbl` (the compiled-in default). Valid
 /// entries are `entries[0..count]`.
 #[repr(C)]
-#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::KnownLayout, zerocopy::Immutable)]
+#[derive(
+    Clone,
+    Copy,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
 struct RouterGroundTable {
     num_orbs: u8,
     num_sats: u8,
@@ -254,7 +268,12 @@ fn udp_link(local_port: u16, remote_port: u16) -> Result<UdpDatalink, CfsError> 
     UdpDatalink::bind(local, remote)
 }
 
-fn isl_link(point: Point, dir: Direction, torus: Torus, num_sats: u8) -> Result<UdpDatalink, CfsError> {
+fn isl_link(
+    point: Point,
+    dir: Direction,
+    torus: Torus,
+    num_sats: u8,
+) -> Result<UdpDatalink, CfsError> {
     let neighbor = torus.neighbor(point, dir);
     let local = isl_port(point, dir, num_sats);
     let remote = isl_port(neighbor, dir.opposite(), num_sats);
