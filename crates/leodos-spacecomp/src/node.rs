@@ -84,15 +84,10 @@ struct MapperState {
 
 struct ReducerState {
     job_id: u16,
-    los_addr: Address,
+    ground_addr: Address,
     expected_done: u8,
     done_count: u8,
     chunks: Vec<QueuedChunk<MAX_CHUNK_BYTES>, MAX_REDUCER_CHUNKS>,
-}
-
-struct SubmitterState {
-    job_id: u16,
-    addr: Address,
 }
 
 #[derive(Clone, Copy)]
@@ -239,7 +234,6 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             let mut initialized = false;
             let mut mappers: Vec<MapperState, MAX_JOBS> = Vec::new();
             let mut reducers: Vec<ReducerState, MAX_JOBS> = Vec::new();
-            let mut submitters: Vec<SubmitterState, MAX_JOBS> = Vec::new();
             let mut streams: Vec<StreamContext, MAX_STREAMS> = Vec::new();
             let mut local_messages: Vec<LocalMessage<LOCAL_MESSAGE_BYTES>, MAX_LOCAL_MESSAGES> =
                 Vec::new();
@@ -320,16 +314,8 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 continue;
                             }
                         };
-                        if let Some(state) = submitters.iter_mut().find(|s| s.job_id == job_id) {
-                            state.addr = source;
-                        } else if submitters
-                            .push(SubmitterState {
-                                job_id,
-                                addr: source,
-                            })
-                            .is_err()
-                        {
-                            log!("SubmitJob: submitter table full")?;
+                        if !matches!(source, Address::Ground { .. }) {
+                            log!("SubmitJob: source is not a ground station")?;
                             continue;
                         }
                         crate::coordinator::run(
@@ -338,6 +324,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                             shell,
                             point,
                             address,
+                            source,
                             &mut local_messages,
                             job_id,
                             job,
@@ -420,14 +407,14 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 }
                             };
                         if let Some(state) = reducers.iter_mut().find(|s| s.job_id == job_id) {
-                            state.los_addr = p.los_addr();
+                            state.ground_addr = p.ground_addr();
                             state.expected_done = p.mapper_count();
                             state.done_count = 0;
                             state.chunks.clear();
                         } else if reducers
                             .push(ReducerState {
                                 job_id,
-                                los_addr: p.los_addr(),
+                                ground_addr: p.ground_addr(),
                                 expected_done: p.mapper_count(),
                                 done_count: 0,
                                 chunks: Vec::new(),
@@ -539,7 +526,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                         } else {
                             let state = reducers.swap_remove(idx);
                             let srx = QueueRx::new(state.chunks);
-                            let mut stx = if state.los_addr == address {
+                            let mut stx = if state.ground_addr == address {
                                 AnySpaceCompTx::Local(LocalSpaceCompTx::new(
                                     &mut local_messages,
                                     address,
@@ -548,7 +535,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                     SpaceCompMessageType::JobResult,
                                 ))
                             } else {
-                                let los_tx = match endpoint.sender(state.los_addr) {
+                                let ground_tx = match endpoint.sender(state.ground_addr) {
                                     Ok(s) => s,
                                     Err(_) => {
                                         log!("MapDone: reducer sender allocation failed")?;
@@ -556,7 +543,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                     }
                                 };
                                 AnySpaceCompTx::Remote(SpaceCompTx::new(
-                                    los_tx,
+                                    ground_tx,
                                     job_id,
                                     0,
                                     SpaceCompMessageType::JobResult,
@@ -569,64 +556,14 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                             result
                         }
                     }
-                    SpaceCompMessageType::ResultDone => {
-                        let Some(idx) = submitters.iter().position(|s| s.job_id == job_id) else {
-                            log!("ResultDone: missing submitter state")?;
-                            continue;
-                        };
-                        let return_addr = submitters[idx].addr;
-                        let _ = submitters.swap_remove(idx);
-                        if return_addr == source {
-                            Ok(())
-                        } else {
-                            let return_tx = match endpoint.sender(return_addr) {
-                                Ok(s) => s,
-                                Err(_) => {
-                                    log!("ResultDone: result sender allocation failed")?;
-                                    continue;
-                                }
-                            };
-                            let mut stx = SpaceCompTx::new(
-                                return_tx,
-                                job_id,
-                                0,
-                                SpaceCompMessageType::JobResult,
-                            );
-                            stx.done().await
-                        }
-                    }
+                    SpaceCompMessageType::ResultDone => Ok(()),
                     SpaceCompMessageType::JobResult => {
                         log!(
                             "SpaceCoMP result job={} bytes={}",
                             job_id,
                             msg.payload().len()
                         )?;
-                        let Some(return_addr) = submitters
-                            .iter()
-                            .find(|s| s.job_id == job_id)
-                            .map(|s| s.addr)
-                        else {
-                            continue;
-                        };
-                        if return_addr == source {
-                            Ok(())
-                        } else {
-                            let return_tx = match endpoint.sender(return_addr) {
-                                Ok(s) => s,
-                                Err(_) => {
-                                    log!("JobResult: result sender allocation failed")?;
-                                    continue;
-                                }
-                            };
-                            let mut stx = SpaceCompTx::new(
-                                return_tx,
-                                job_id,
-                                0,
-                                SpaceCompMessageType::JobResult,
-                            );
-                            stx.send(msg.payload()).await?;
-                            stx.flush().await
-                        }
+                        Ok(())
                     }
                 };
 

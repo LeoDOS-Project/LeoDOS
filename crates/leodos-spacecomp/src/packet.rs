@@ -343,7 +343,7 @@ impl AssignMapperPayload {
 #[repr(C)]
 #[derive(Debug, FromBytes, IntoBytes, Unaligned, KnownLayout, Immutable, Clone, Copy)]
 pub struct AssignReducerPayload {
-    los_addr: RawAddress,
+    ground_addr: RawAddress,
     mapper_count: u8,
 }
 
@@ -351,16 +351,16 @@ pub struct AssignReducerPayload {
 impl AssignReducerPayload {
     #[builder]
     /// Creates a new reducer assignment payload.
-    pub fn new(los_addr: impl Into<Address>, mapper_count: u8) -> Self {
+    pub fn new(ground_addr: impl Into<Address>, mapper_count: u8) -> Self {
         Self {
-            los_addr: RawAddress::from(los_addr.into()),
+            ground_addr: RawAddress::from(ground_addr.into()),
             mapper_count,
         }
     }
 
-    /// Returns the line-of-sight node address for result delivery.
-    pub fn los_addr(&self) -> Address {
-        self.los_addr.parse()
+    /// Returns the ground-station address for result delivery.
+    pub fn ground_addr(&self) -> Address {
+        self.ground_addr.parse()
     }
     /// Returns the number of mappers feeding data to this reducer.
     pub fn mapper_count(&self) -> u8 {

@@ -32,15 +32,14 @@ The document specifies that a reducer assignment contains the address of the
 ground station that should receive the result. The Reducer sends its result to
 that address, and ISL routing selects the satellite that forwards it to ground.
 
-The current coordinator instead puts its own satellite address in
-`AssignReducerPayload::los_addr`. The Reducer sends the result to the
-coordinator, which relays it to the address from which the job was submitted.
+The Reducer now receives the submitting ground-station address and sends the
+result there directly. End-to-end regression coverage remains to be added.
 
-- [ ] Replace the reducer assignment's `los_addr` with the target ground-station
+- [x] Replace the reducer assignment's `los_addr` with the target ground-station
   address.
-- [ ] Pass the submitting ground address into plan assignment and send the
+- [x] Pass the submitting ground address into plan assignment and send the
   reducer output directly to that address.
-- [ ] Remove the coordinator's result relay after direct routing is in place.
+- [x] Remove the coordinator's result relay after direct routing is in place.
 - [ ] Test direct result delivery for both reducer-placement policies.
 
 ## Assignment Readiness

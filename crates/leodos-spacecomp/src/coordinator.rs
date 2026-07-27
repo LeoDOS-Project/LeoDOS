@@ -83,6 +83,7 @@ pub async fn run<
     shell: Shell,
     local_point: Point,
     local_addr: Address,
+    result_addr: Address,
     local_messages: &mut Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>,
     job_id: u16,
     job: Job,
@@ -98,7 +99,7 @@ pub async fn run<
     )?;
 
     let payload = AssignReducerPayload::builder()
-        .los_addr(local_point)
+        .ground_addr(result_addr)
         .mapper_count(plan.mappers.len() as u8)
         .build();
     let m = SpaceCompMessage::builder()

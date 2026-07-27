@@ -69,10 +69,10 @@ fn assignment_payload_accessors_decode_addresses() {
     assert_eq!(mapper.collector_count(), 4);
 
     let reducer = AssignReducerPayload::builder()
-        .los_addr(Address::satellite(0, 7))
+        .ground_addr(Address::ground(7))
         .mapper_count(2)
         .build();
-    assert_eq!(reducer.los_addr(), Address::satellite(0, 7));
+    assert_eq!(reducer.ground_addr(), Address::ground(7));
     assert_eq!(reducer.mapper_count(), 2);
 }
 
