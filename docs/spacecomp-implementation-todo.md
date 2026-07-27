@@ -12,18 +12,17 @@ destination that would have received its output. The receiving channel reports
 the failure separately from application data. A Mapper or Reducer decides
 whether it can still produce a valid result or must forward another failure.
 
-The current node logs an error returned by application code and continues its
-dispatch loop. It has no `RoleFailure` message or failure-handling state. This
-can leave a later stage waiting for completion, or allow it to produce a result
-without all expected data.
+`RoleFailure` now carries an application error to the next assigned role.
+Receiving application code decides whether the remaining input is sufficient
+or whether to return another error. A Reducer error is sent to ground.
 
-- [ ] Add `RoleFailure` with the role, assignment identifier, 16-bit error code,
+- [x] Add `RoleFailure` with the role, assignment identifier, 16-bit error code,
   and optional application-defined details.
-- [ ] Deliver an upstream `RoleFailure` through `Rx` as an error rather than
+- [x] Deliver an upstream `RoleFailure` through `Rx` as an error rather than
   application bytes.
-- [ ] Implement the documented forwarding behavior for Collector, Mapper, and
+- [x] Implement the documented forwarding behavior for Collector, Mapper, and
   Reducer errors, including delivery to ground when no result is produced.
-- [ ] Prevent a failed job from producing a partial result unless the receiving
+- [x] Prevent a failed job from producing a partial result unless the receiving
   application explicitly decides that the available input is sufficient.
 
 ## Direct Result Routing
@@ -56,6 +55,19 @@ addresses bind each readiness reply to its assignment.
   Mapper before sending Collector assignments.
 - [x] Test assignments that arrive out of order on different routes.
 
+## Collector Assignment Context
+
+The document says that Collect acquires data for an assigned partition of the
+job's geographic AOI. The current Collector assignment contains only an opaque
+partition identifier. It does not provide the AOI or define how that identifier
+maps to a geographic partition.
+
+- [ ] Define how the job AOI is divided among Collectors.
+- [ ] Include enough information in each Collector assignment for application
+  code to determine its geographic partition.
+- [ ] Expose that partition through the Collect interface.
+- [ ] Test partition assignments for ordinary and longitude-wrapping AOIs.
+
 ## Application State and Input Channels
 
 The document specifies that one application instance is initialized when a node
@@ -63,33 +75,31 @@ starts. Collect, Map, and Reduce borrow that shared application through `&self`.
 Each invocation keeps its own mutable state in its asynchronous computation.
 Map and Reduce both receive an `Rx`, and each starts when its assignment arrives.
 
-The current node keeps one application value and gives `&mut self` to each
-role, so it cannot run role methods concurrently. Map is called once for each
-input chunk instead of once for the assigned Mapper. The node also retains
-every `MapData` message in `ReducerState` and calls Reduce only after every
-Mapper has completed.
+The node now initializes one application instance and runs role methods
+concurrently. Each Mapper and Reducer starts when assigned and receives input
+through an `Rx`.
 
-- [ ] Initialize one application instance when the node starts.
-- [ ] Change Collect, Map, and Reduce from `&mut self` to `&self`.
-- [ ] Call Map once for each Mapper assignment and pass it an `Rx` containing
+- [x] Initialize one application instance when the node starts.
+- [x] Change Collect, Map, and Reduce from `&mut self` to `&self`.
+- [x] Call Map once for each Mapper assignment and pass it an `Rx` containing
   data from every assigned Collector.
-- [ ] Start Reduce when the Reducer receives its assignment.
-- [ ] Replace `ReducerState.chunks` and `QueueRx` with the receiving
+- [x] Start Reduce when the Reducer receives its assignment.
+- [x] Replace `ReducerState.chunks` and `QueueRx` with the receiving
   channel.
-- [ ] Close the Map input after every assigned Collector channel has completed.
-- [ ] Close the Reduce input after every assigned Mapper channel has completed.
-- [ ] Keep receiving and delivering messages while Map and Reduce wait for
+- [x] Close the Map input after every assigned Collector channel has completed.
+- [x] Close the Reduce input after every assigned Mapper channel has completed.
+- [x] Keep receiving and delivering messages while Map and Reduce wait for
   input.
 
 ## SpaceComp Message Layout
 
 The appendix defines message codes, assignment identifiers, payload fields,
-network byte order, address encoding, and the scope of job identifiers. The
-current messages do not contain assignment identifiers, `MapperReady`,
-`ReducerReady`, or `RoleFailure`.
+network byte order, address encoding, and the scope of job identifiers.
+Assignment identifiers, readiness messages, and `RoleFailure` are implemented.
+Job-identifier lifetime and complete byte-level verification remain open.
 
-- [ ] Add assignment identifiers to all role assignments.
-- [ ] Use the message codes specified in the appendix.
+- [x] Add assignment identifiers to all role assignments.
+- [x] Use the message codes specified in the appendix.
 - [ ] Enforce job-identifier uniqueness among active jobs and allow reuse after
   completion.
 - [ ] Verify every fixed payload against the appendix with byte-level tests.
@@ -104,12 +114,12 @@ receive storage. The node must retain a received SpaceComp message until its
 receiving channel accepts it. Once that storage is full, later packets remain
 unacknowledged and SRSPP retransmits them.
 
-- [ ] Replace the shared local-message vector with bounded receiving queues.
-- [ ] Make local `Tx::send` wait for space instead of returning
+- [x] Use bounded receiving queues for role data delivered locally.
+- [x] Make local `Tx::send` wait for space instead of returning
   `QueueFull`.
-- [ ] Remove `CollectDone`, `MapDone`, and `ResultDone` from
+- [x] Remove `CollectDone`, `MapDone`, and `ResultDone` from
   the SpaceComp message types. Represent completion directly in channel state.
-- [ ] Close a receiving channel after its local sender finishes or SRSPP
+- [x] Close a receiving channel after its local sender finishes or SRSPP
   reports end-of-stream, once all queued messages have been delivered.
 - [ ] Add a receive operation that does not remove an SRSPP message until its
   receiving channel has accepted it.
@@ -117,22 +127,22 @@ unacknowledged and SRSPP retransmits them.
 
 ## Connection Identity
 
-The current SRSPP header reserves one byte and the receiver identifies an
-incoming connection only by its sender address. `StreamContext` uses the
-same address-only key. An end-of-stream packet is therefore ambiguous when two
-SpaceComp channels arrive from the same sender.
+The SRSPP header contains an eight-bit connection ID. Sender and receiver state
+is keyed by sender address and connection ID, which permits concurrent
+connections between the same two addresses. Safe reuse after a connection
+closes remains open.
 
-- [ ] Use the reserved byte as an 8-bit connection ID. Keep the four spare bits
+- [x] Use the reserved byte as an 8-bit connection ID. Keep the four spare bits
   in the SRSPP control byte set to zero.
-- [ ] Key SRSPP sender and receiver data by sender address and connection ID.
-- [ ] Assign a connection ID when SpaceComp creates a remote channel, and use
+- [x] Key SRSPP sender and receiver data by sender address and connection ID.
+- [x] Assign a connection ID when SpaceComp creates a remote channel, and use
   it to associate end-of-stream with the correct job and message type.
-- [ ] Identify each connection by source address and connection ID.
-- [ ] Retain closed receiver state long enough to acknowledge duplicate
+- [x] Identify each connection by source address and connection ID.
+- [x] Retain closed receiver state long enough to acknowledge duplicate
   end-of-stream packets.
 - [ ] Delay connection-ID reuse until end-of-stream is acknowledged and the
   configured reuse delay has elapsed.
-- [ ] Test concurrent channels between the same two satellites.
+- [x] Test concurrent channels between the same two satellites.
 - [ ] Test a delayed packet from an old connection after its ID becomes
   available for reuse.
 
