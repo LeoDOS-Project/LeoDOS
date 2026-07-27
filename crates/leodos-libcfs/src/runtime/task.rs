@@ -72,10 +72,6 @@ impl<'a, const MAX_TASK_SIZE: usize> Task<'a, MAX_TASK_SIZE> {
         }
     }
 
-    pub(crate) fn is_done(&self) -> bool {
-        self.is_done
-    }
-
     pub(crate) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<TaskResult> {
         if let Some(poll_fn) = self.poll_fn {
             unsafe { poll_fn(self.storage_ptr(), cx) }
