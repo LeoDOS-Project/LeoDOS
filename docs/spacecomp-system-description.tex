@@ -1602,7 +1602,10 @@ embedded execution. The main external Rust libraries used by the flight crates a
 \midrule
 \endhead
 \cratelink{heapless}{heapless} & Fixed-capacity vectors, queues, and strings where allocation must be bounded. \\
-\cratelink{zerocopy}{zerocopy} & Typed views over packet, table, telemetry, and command byte layouts without hand-written byte parsing. \\
+\cratelink{zerocopy}{zerocopy} & \code{zerocopy} lets LeoDOS safely cast byte
+buffers into data structures, such as packets and tables, without copying their
+contents. It also automatically converts multi-byte integers between network
+byte order (big-endian) and the byte order used by the processor. \\
 \cratelink{futures}{futures}, \cratelink{pin-utils}{pin-utils}, \cratelink{pin-project}{pin-project} & Types used to store and poll async state machines in cFS. \\
 \cratelink{bon}{bon} & Builder APIs for configuration-heavy protocol and SpaceCoMP node types. \\
 \cratelink{thiserror}{thiserror} & Typed error definitions with readable display text and no ad hoc integer error codes inside Rust. \\
