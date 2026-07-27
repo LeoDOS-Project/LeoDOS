@@ -22,7 +22,9 @@
 \hypersetup{
   colorlinks=true,
   linkcolor=blue!55!black,
-  urlcolor=blue!55!black
+  urlcolor=blue!55!black,
+  pdftitle={SpaceCoMP System Description},
+  pdfauthor={Klas Segeljakt}
 }
 
 \newcommand{\code}[1]{\texttt{#1}}
@@ -265,7 +267,6 @@ input. For byte-oriented applications, the relevant channel methods are:
 \begin{lstlisting}[style=rustblock]
 pub trait Tx {
     async fn send(&mut self, data: &[u8]) -> Result<(), SpaceCompError>;
-    async fn done(&mut self) -> Result<(), SpaceCompError>;
     fn partition_id(&self) -> u8;
 }
 
@@ -273,6 +274,10 @@ pub trait Rx {
     async fn recv(&mut self, buf: &mut [u8]) -> Option<Result<usize, SpaceCompError>>;
 }
 \end{lstlisting}
+
+When a role method returns successfully, SpaceCoMP signals that no more output
+will follow. \code{Rx::recv} returns \code{None} after every assigned input has
+finished.
 
 \subsection{Error Handling}
 
@@ -382,7 +387,7 @@ impl SpaceComp for MyApp {
     async fn collect(&self, mut out: impl Tx) -> Result<(), SpaceCompError> {
         let bytes = read_partition(out.partition_id())?;
         out.send(&bytes).await?;
-        out.done().await
+        Ok(())
     }
 
     async fn map(&self, mut input: impl Rx, mut out: impl Tx) -> Result<(), SpaceCompError> {
@@ -391,7 +396,7 @@ impl SpaceComp for MyApp {
             let mapped = transform(&buf[..chunk?])?;
             out.send(&mapped).await?;
         }
-        out.done().await
+        Ok(())
     }
 
     async fn reduce(&self, mut input: impl Rx, mut out: impl Tx) -> Result<(), SpaceCompError> {
@@ -402,7 +407,7 @@ impl SpaceComp for MyApp {
         }
         let result = finish_reduce(reduced)?;
         out.send(&result).await?;
-        out.done().await
+        Ok(())
     }
 }
 \end{lstlisting}
@@ -805,8 +810,7 @@ the Telecommand or Telemetry secondary-header format. cFE (core Flight
 Executive) uses a different secondary header for each type. A Telecommand packet
 has a two-byte secondary header containing one reserved bit, a seven-bit
 function code, and an eight-bit command checksum. A Telemetry packet has a
-six-byte secondary header containing its timestamp. Four spare bytes follow
-this header to keep the telemetry payload aligned.
+six-byte secondary header containing its timestamp.
 
 SpaceCoMP sets the Secondary-header flag and currently uses Telecommand packets
 for all SRSPP traffic. This traffic uses function code zero as its single cFE
@@ -870,8 +874,6 @@ cFE secondary header & Function code & 7 bits & \textbf{Present if type is Telec
 cFE secondary header & Checksum & 8 bits & \textbf{Present if type is Telecommand.} cFE command checksum. \\
 \rowcolor{layergray}
 cFE secondary header & Time & 48 bits & \textbf{Present if type is Telemetry.} Packet timestamp. \\
-\rowcolor{layergray}
-cFE telemetry header & Spare & 32 bits & \textbf{Present if type is Telemetry.} Keeps the payload aligned; set to zero. \\
 \rowcolor{layergreen}
 ISL routing & Target address & 16 bits & Destination satellite or ground station. \\
 \rowcolor{layerpurple}
@@ -941,7 +943,11 @@ the next packet.
 \rowcolor{layeryellow} TM & Operational control flag & 1 bit & Indicates whether an Operational Control Field is present. \\
 \rowcolor{layeryellow} TM & Master channel frame count & 8 bits & Order of frames in the master channel. \\
 \rowcolor{layeryellow} TM & Virtual channel frame count & 8 bits & Order of frames in the virtual channel. \\
-\rowcolor{layeryellow} TM & Data-field status & 16 bits & Describes packet placement in the data field. \\
+\rowcolor{layeryellow} TM & Secondary-header flag & 1 bit & Indicates whether a transfer-frame secondary header is present. \\
+\rowcolor{layeryellow} TM & Synchronization flag & 1 bit & Set to zero when the data field contains Space Packets. \\
+\rowcolor{layeryellow} TM & Packet-order flag & 1 bit & Reserved for Space Packet traffic; set to zero. \\
+\rowcolor{layeryellow} TM & Segment-length identifier & 2 bits & Set to \code{11} for Space Packet traffic. \\
+\rowcolor{layeryellow} TM & First-header pointer & 11 bits & Offset to the first Space Packet header in the data field. \\
 \midrule
 \rowcolor{layeryellow} AOS & Frame version & 2 bits & Identifies the AOS frame format. \\
 \rowcolor{layeryellow} AOS & Spacecraft identifier & 8 bits & Spacecraft associated with the frame. \\
@@ -956,6 +962,7 @@ the next packet.
 \rowcolor{layerred} All & Security header & Variable & Selects the security association for frame protection. \\
 \rowcolor{layeryellow} All & Data field & Variable & Space Packets carried in the frame. \\
 \rowcolor{layerred} All & Security trailer & Variable & Authentication data for the frame. \\
+\rowcolor{layeryellow} TM & Operational Control Field & 32 bits & \textbf{Present if the operational control flag is set.} Carries link-status information. \\
 \rowcolor{layeryellow} All & Frame error control & 16 bits & Optional error detection for the complete frame. \\
 \bottomrule
 \end{longtable}
@@ -1492,8 +1499,9 @@ computations from smaller ones.
 LeoDOS uses this model so a cFS app can wait for incoming data or for timers to
 expire without dedicating one operating-system thread to each wait.
 The Rust documentation and Rust Async Book describe this model in more
-detail.\footnote{\url{https://doc.rust-lang.org/std/future/trait.Future.html};
-\url{https://rust-lang.github.io/async-book/02_execution/02_future.html}}
+detail.\footnote{\href{https://doc.rust-lang.org/std/future/trait.Future.html}{\code{Future}
+documentation}; \href{https://rust-lang.github.io/async-book/02_execution/02_future.html}{Rust
+Async Book}.}
 
 \subsubsection{Errors}
 LeoDOS returns recoverable failures as errors instead of crashing the program.
@@ -1794,9 +1802,11 @@ the repository root, use:
 
 Most Rust tests are written next to the functions they check. They can be found
 by searching for functions annotated with \code{\#[test]} or
-\code{\#[tokio::test]}.\footnote{For examples, see
-\githubfile{crates/leodos-spacecomp/src/packet.rs} and
-\githubfile{crates/leodos-protocols/src/transport/srspp/api/tokio/tests.rs}.}
+\code{\#[tokio::test]}.\footnote{For examples, see the
+\href{https://github.com/LeoDOS-Project/LeoDOS/blob/main/crates/leodos-spacecomp/src/packet.rs}{SpaceComp
+message tests} and
+\href{https://github.com/LeoDOS-Project/LeoDOS/blob/main/crates/leodos-protocols/src/transport/srspp/api/tokio/tests.rs}{SRSPP
+tests}.}
 The main test locations are:
 
 \begin{enumerate}
@@ -2058,6 +2068,8 @@ job.
 
 \subsection{Job Payload}
 
+In the flags byte, bit 0 is the least significant bit.
+
 \begin{table}[H]
 \centering
 \begingroup
@@ -2093,12 +2105,12 @@ Flags & 8 bits & Planning choices in Table~\ref{tab:job-flag-layout}. \\
 \label{tab:job-flag-layout}
 \begin{tabular}{M{0.27\textwidth} M{0.13\textwidth} M{0.49\textwidth}}
 \toprule
-\textbf{Field} & \textbf{Size} & \textbf{Meaning} \\
+\textbf{Field} & \textbf{Bits} & \textbf{Meaning} \\
 \midrule
-Ascending only & 1 bit & Restricts planning to the ascending part of the constellation. \\
-Assignment solver & 2 bits & \code{0} for Hungarian; \code{1} for Jonker--Volgenant. \\
-Reducer placement & 2 bits & \code{0} for center of AOI; \code{1} for line of sight to ground. \\
-Spare & 3 bits & Reserved; set to zero. \\
+Ascending only & 0 & Restricts planning to the ascending part of the constellation. \\
+Assignment solver & 1--2 & \code{0} for Hungarian; \code{1} for Jonker--Volgenant. \\
+Reducer placement & 3--4 & \code{0} for center of AOI; \code{1} for line of sight to ground. \\
+Spare & 5--7 & Reserved; set to zero. \\
 \bottomrule
 \end{tabular}
 \endgroup
@@ -2128,10 +2140,11 @@ Details & Variable & Optional application-defined diagnostic data. \\
 
 \subsection{Address Encoding}
 
-Every SpaceComp assignment address occupies two bytes. A zero in the first byte
-denotes a ground station, and the second byte is its station identifier. For a
-satellite, the first byte is its zero-based orbital-plane index plus one, and
-the second byte is its zero-based index within that plane.
+Addresses in the ISL routing header, SRSPP header, and SpaceComp assignment
+payloads use the same two-byte encoding. A zero in the first byte denotes a
+ground station, and the second byte is its station identifier. For a satellite,
+the first byte is its zero-based orbital-plane index plus one, and the second
+byte is its zero-based index within that plane.
 
 \clearpage
 \section{Glossary}

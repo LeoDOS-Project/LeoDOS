@@ -260,6 +260,15 @@ frames. It does not split one Space Packet between frames.
 - [ ] Test several packets in one frame and rejection when the next complete
   packet does not fit.
 
+## cFE Telemetry Secondary Header
+
+cFE telemetry packets use a six-byte timestamp as their secondary header.
+`TelemetrySecondaryHeader` currently occupies ten bytes by storing the timestamp
+in an eight-byte field followed by two spare bytes.
+
+- [ ] Change `TelemetrySecondaryHeader` to the six-byte cFE format and update
+  its tests.
+
 ## Coverage Scope
 
 The coverage section says that the evaluation includes the LeoDOS protocol and
