@@ -88,7 +88,7 @@ fn partition_text(partition_id: u8) -> &'static [u8] {
 struct WordCount2;
 
 impl SpaceComp for WordCount2 {
-    async fn collect(&mut self, mut tx: impl Tx) -> Result<(), SpaceCompError> {
+    async fn collect(&self, mut tx: impl Tx) -> Result<(), SpaceCompError> {
         let partition = partition_text(tx.partition_id());
         let mut chunks = 0usize;
         for chunk in partition.chunks(MAX_CHUNK) {
@@ -104,41 +104,48 @@ impl SpaceComp for WordCount2 {
         Ok(())
     }
 
-    async fn map(&mut self, data: &[u8], mut tx: impl Tx) -> Result<(), SpaceCompError> {
+    async fn map(&self, mut rx: impl Rx, mut tx: impl Tx) -> Result<(), SpaceCompError> {
         let mut counts: FnvIndexMap<[u8; 16], u32, 64> = FnvIndexMap::new();
-        let mut buf = [0u8; MAX_RECORD_BATCH];
+        let mut recv_buf = [0u8; 512];
         let mut words = 0usize;
-        for word in data.split(|&b| b == b' ' || b == b'\n' || b == b'\t') {
-            if word.is_empty() || word.len() > 16 {
-                continue;
+        let mut bytes = 0usize;
+        while let Some(item) = rx.recv(&mut recv_buf).await {
+            let len = item?;
+            bytes += len;
+            for word in recv_buf[..len].split(|&b| b == b' ' || b == b'\n' || b == b'\t') {
+                if word.is_empty() || word.len() > 16 {
+                    continue;
+                }
+                let key = WordCount::new(word, 1).word;
+                counts
+                    .entry(key)
+                    .and_modify(|c| *c += 1)
+                    .or_insert(1)
+                    .map_err(|_| SpaceCompError::QueueFull)?;
+                words += 1;
             }
-            let key = WordCount::new(word, 1).word;
-            counts
-                .entry(key)
-                .and_modify(|c| *c += 1)
-                .or_insert(1)
-                .map_err(|_| SpaceCompError::QueueFull)?;
-            words += 1;
         }
-        let mut writer = tx.batched::<WordCount>(&mut buf);
+        let mut output_buf = [0u8; MAX_RECORD_BATCH];
+        let mut writer = tx.batched::<WordCount>(&mut output_buf);
         for (word, &count) in counts.iter() {
             writer.write(&WordCount::new(word, count)).await?;
         }
         writer.flush().await?;
         log!(
             "WordCount map bytes={} words={} unique_words={}",
-            data.len(),
+            bytes,
             words,
             counts.len()
         )?;
         Ok(())
     }
 
-    async fn reduce(&mut self, mut rx: impl Rx, mut tx: impl Tx) -> Result<(), SpaceCompError> {
+    async fn reduce(&self, mut rx: impl Rx, mut tx: impl Tx) -> Result<(), SpaceCompError> {
         let mut counts: FnvIndexMap<[u8; 16], u32, 64> = FnvIndexMap::new();
         let mut recv_buf = [0u8; 512];
 
-        while let Some(Ok(len)) = rx.recv(&mut recv_buf).await {
+        while let Some(item) = rx.recv(&mut recv_buf).await {
+            let len = item?;
             let rec_size = core::mem::size_of::<WordCount>();
             for wc_bytes in recv_buf[..len].chunks_exact(rec_size) {
                 let Ok(wc) = WordCount::read_from_bytes(wc_bytes) else {

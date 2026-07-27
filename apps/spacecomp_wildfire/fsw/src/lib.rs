@@ -1,6 +1,8 @@
 #![no_std]
 #![deny(unsafe_code)]
 
+use core::cell::RefCell;
+
 use leodos_libcfs::cell::TaskLocalCell;
 use leodos_libcfs::cfe::es::pool::MemPool;
 use leodos_libcfs::cfe::es::pool::MemPoolStorage;
@@ -90,7 +92,7 @@ impl WildfireEvent {
 // ── SpaceComp implementation ────────────────────────────────
 
 struct WildfireApp {
-    camera: Option<GeoCamera>,
+    camera: RefCell<Option<GeoCamera>>,
     thresholds: FireThresholds,
 }
 
@@ -102,16 +104,12 @@ fn scid_to_index(scid: u32, num_sats: u32) -> u32 {
 impl WildfireApp {
     fn new() -> Result<Self, SpaceCompError> {
         Ok(Self {
-            camera: None,
+            camera: RefCell::new(None),
             thresholds: FireThresholds {
                 t4_abs: 330.0,
                 ..Default::default()
             },
         })
-    }
-
-    fn camera(&mut self) -> &mut GeoCamera {
-        self.camera.as_mut().expect("camera not initialized")
     }
 }
 
@@ -121,7 +119,7 @@ impl SpaceComp for WildfireApp {
         let num_sats = bindings::SPACECOMP_WILDFIRE_NUM_SATS as u32;
         let sc_index = scid_to_index(scid, num_sats);
 
-        self.camera = Some(
+        *self.camera.get_mut() = Some(
             GeoCamera::builder()
                 .device(&fmt_cstr!(32, "spi_sc{}", sc_index)?)
                 .chip_select_line(3)
@@ -135,11 +133,19 @@ impl SpaceComp for WildfireApp {
         Ok(())
     }
 
-    async fn collect(&mut self, mut tx: impl Tx) -> Result<(), SpaceCompError> {
+    async fn collect(&self, mut tx: impl Tx) -> Result<(), SpaceCompError> {
         static MWIR: TaskLocalCell<[f32; MAX_PIXELS]> = TaskLocalCell::new([0.0; MAX_PIXELS]);
         static LWIR: TaskLocalCell<[f32; MAX_PIXELS]> = TaskLocalCell::new([0.0; MAX_PIXELS]);
         let mut buf = [0u8; 8192];
-        let geo_frame = self.camera().capture(MWIR.get_mut(), LWIR.get_mut()).await?;
+        let mut camera = self
+            .camera
+            .try_borrow_mut()
+            .map_err(|_| SpaceCompError::Init)?;
+        let geo_frame = camera
+            .as_mut()
+            .ok_or(SpaceCompError::Init)?
+            .capture(MWIR.get_mut(), LWIR.get_mut())
+            .await?;
 
         let mut tile_count = 0;
         for tile in geo_frame.tiles(TILE_SIZE, TILE_OVERLAP) {
@@ -152,23 +158,28 @@ impl SpaceComp for WildfireApp {
         Ok(())
     }
 
-    async fn map(&mut self, data: &[u8], mut tx: impl Tx) -> Result<(), SpaceCompError> {
-        let mut buf = [0u8; 4096];
-        let Some(tile) = TileMessage::from_bytes(data) else {
-            return Ok(());
-        };
-        let mut w = tx.batched::<HotspotRecord>(&mut buf);
-        for h in detect_fire(&tile, &self.thresholds) {
-            w.write(&HotspotRecord::new(h.lat, h.lon, h.t4)).await?;
+    async fn map(&self, mut rx: impl Rx, mut tx: impl Tx) -> Result<(), SpaceCompError> {
+        let mut recv_buf = [0u8; 8192];
+        let mut output_buf = [0u8; 4096];
+        let mut w = tx.batched::<HotspotRecord>(&mut output_buf);
+        while let Some(item) = rx.recv(&mut recv_buf).await {
+            let len = item?;
+            let Some(tile) = TileMessage::from_bytes(&recv_buf[..len]) else {
+                continue;
+            };
+            for h in detect_fire(&tile, &self.thresholds) {
+                w.write(&HotspotRecord::new(h.lat, h.lon, h.t4)).await?;
+            }
         }
         w.flush().await?;
         Ok(())
     }
 
-    async fn reduce(&mut self, mut rx: impl Rx, mut tx: impl Tx) -> Result<(), SpaceCompError> {
+    async fn reduce(&self, mut rx: impl Rx, mut tx: impl Tx) -> Result<(), SpaceCompError> {
         let mut buf = [0u8; 4096];
         let mut clusterer = SpatialClusterer::<MAX_HOTSPOTS>::new(CLUSTER_RADIUS_DEG);
-        while let Some(Ok(records)) = rx.recv_batch::<HotspotRecord>(&mut buf).await {
+        while let Some(item) = rx.recv_batch::<HotspotRecord>(&mut buf).await {
+            let records = item?;
             for hr in records {
                 if clusterer
                     .add(hr.lat.get(), hr.lon.get(), hr.t4.get())

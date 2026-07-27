@@ -56,26 +56,10 @@ pub enum SpaceCompMessageType {
     CollectData = 0x10,
     /// Mapper output consumed by reducer roles.
     MapData = 0x11,
-    /// All collector output for a mapper has been sent.
-    CollectDone = 0x20,
-    /// All mapper output for a reducer has been sent.
-    MapDone = 0x21,
-    /// The reducer result stream has completed.
-    ResultDone = 0x22,
+    /// Application code failed while executing an assigned role.
+    RoleFailure = 0x20,
     /// Reducer output returned to the coordinator or ground path.
     JobResult = 0x30,
-}
-
-impl SpaceCompMessageType {
-    /// Returns the completion message corresponding to a data message type.
-    pub fn completion_type(self) -> Option<Self> {
-        match self {
-            Self::CollectData => Some(Self::CollectDone),
-            Self::MapData => Some(Self::MapDone),
-            Self::JobResult => Some(Self::ResultDone),
-            _ => None,
-        }
-    }
 }
 
 impl TryFrom<u8> for SpaceCompMessageType {
@@ -90,9 +74,7 @@ impl TryFrom<u8> for SpaceCompMessageType {
             0x05 => Ok(Self::ReducerReady),
             0x10 => Ok(Self::CollectData),
             0x11 => Ok(Self::MapData),
-            0x20 => Ok(Self::CollectDone),
-            0x21 => Ok(Self::MapDone),
-            0x22 => Ok(Self::ResultDone),
+            0x20 => Ok(Self::RoleFailure),
             0x30 => Ok(Self::JobResult),
             _ => Err(()),
         }
@@ -399,6 +381,112 @@ pub struct ReadyPayload {
     assignment_id: u8,
 }
 
+/// Role in which application code reported a failure.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Role {
+    /// Collector application code.
+    Collector = 0,
+    /// Mapper application code.
+    Mapper = 1,
+    /// Reducer application code.
+    Reducer = 2,
+}
+
+impl TryFrom<u8> for Role {
+    type Error = ();
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Collector),
+            1 => Ok(Self::Mapper),
+            2 => Ok(Self::Reducer),
+            _ => Err(()),
+        }
+    }
+}
+
+/// Failure payload sent when application code returns an error from a role.
+#[repr(C, packed)]
+#[derive(FromBytes, IntoBytes, Unaligned, KnownLayout, Immutable)]
+pub struct RoleFailurePayload {
+    header: RoleFailureHeader,
+    details: [u8],
+}
+
+#[repr(C)]
+#[derive(Debug, FromBytes, IntoBytes, Unaligned, KnownLayout, Immutable, Clone, Copy)]
+struct RoleFailureHeader {
+    role: u8,
+    assignment_id: u8,
+    error_code: U16,
+}
+
+impl RoleFailurePayload {
+    /// Size of the fixed fields before the optional details.
+    pub const HEADER_SIZE: usize = size_of::<RoleFailureHeader>();
+
+    /// Parses a failure payload.
+    pub fn parse(bytes: &[u8]) -> Result<&Self, ParseError> {
+        Self::ref_from_bytes(bytes).map_err(|_| ParseError::RoleFailure)
+    }
+
+    /// Returns the role whose application code failed.
+    pub fn role(&self) -> Result<Role, ParseError> {
+        self.header
+            .role
+            .try_into()
+            .map_err(|_| ParseError::RoleFailure)
+    }
+
+    /// Returns the assignment in which the failure occurred.
+    pub fn assignment_id(&self) -> u8 {
+        self.header.assignment_id
+    }
+
+    /// Returns the mission-defined error code.
+    pub fn error_code(&self) -> u16 {
+        self.header.error_code.get()
+    }
+
+    /// Returns the optional application-defined details.
+    pub fn details(&self) -> &[u8] {
+        &self.details
+    }
+
+    /// Returns the optional application-defined details for writing.
+    pub fn details_mut(&mut self) -> &mut [u8] {
+        &mut self.details
+    }
+
+    /// Returns the complete failure payload.
+    pub fn as_bytes(&self) -> &[u8] {
+        zerocopy::IntoBytes::as_bytes(self)
+    }
+}
+
+#[bon]
+impl RoleFailurePayload {
+    #[builder]
+    /// Constructs a failure payload in the provided buffer.
+    pub fn new(
+        buffer: &mut [u8],
+        role: Role,
+        assignment_id: u8,
+        error_code: u16,
+        details_len: usize,
+    ) -> Result<&mut Self, BuildError> {
+        let (payload, _) = Self::mut_from_prefix_with_elems(buffer, details_len)
+            .map_err(|_| BuildError::BufferTooSmall)?;
+        payload.header = RoleFailureHeader {
+            role: role as u8,
+            assignment_id,
+            error_code: U16::new(error_code),
+        };
+        Ok(payload)
+    }
+}
+
 impl ReadyPayload {
     /// Creates a readiness payload for an assignment.
     pub const fn new(assignment_id: u8) -> Self {
@@ -435,6 +523,9 @@ pub enum ParseError {
     /// The payload is not a valid [`ReadyPayload`].
     #[error("invalid readiness message")]
     Ready,
+    /// The payload is not a valid [`RoleFailurePayload`].
+    #[error("invalid role failure")]
+    RoleFailure,
     /// The message was valid but not the expected type.
     #[error("unexpected message")]
     UnexpectedMessage,
@@ -452,6 +543,7 @@ impl ParseError {
             Self::AssignMapper => "invalid mapper assignment",
             Self::AssignReducer => "invalid reducer assignment",
             Self::Ready => "invalid readiness message",
+            Self::RoleFailure => "invalid role failure",
             Self::UnexpectedMessage => "unexpected message",
         }
     }
@@ -525,9 +617,7 @@ mod tests {
             SpaceCompMessageType::ReducerReady,
             SpaceCompMessageType::CollectData,
             SpaceCompMessageType::MapData,
-            SpaceCompMessageType::CollectDone,
-            SpaceCompMessageType::MapDone,
-            SpaceCompMessageType::ResultDone,
+            SpaceCompMessageType::RoleFailure,
             SpaceCompMessageType::JobResult,
         ] {
             let val = code as u8;
@@ -564,5 +654,27 @@ mod tests {
         let payload = ReadyPayload::new(12);
         assert_eq!(payload.as_bytes(), &[12]);
         assert_eq!(payload.assignment_id(), 12);
+    }
+
+    #[test]
+    fn role_failure_payload_matches_the_documented_layout() {
+        let mut buf = [0u8; 8];
+        let payload = RoleFailurePayload::builder()
+            .buffer(&mut buf)
+            .role(Role::Mapper)
+            .assignment_id(7)
+            .error_code(0x1234)
+            .details_len(3)
+            .build()
+            .unwrap();
+        payload.details.copy_from_slice(&[9, 8, 7]);
+
+        assert_eq!(payload.as_bytes(), &[1, 7, 0x12, 0x34, 9, 8, 7]);
+
+        let parsed = RoleFailurePayload::parse(payload.as_bytes()).unwrap();
+        assert_eq!(parsed.role(), Ok(Role::Mapper));
+        assert_eq!(parsed.assignment_id(), 7);
+        assert_eq!(parsed.error_code(), 0x1234);
+        assert_eq!(parsed.details(), &[9, 8, 7]);
     }
 }

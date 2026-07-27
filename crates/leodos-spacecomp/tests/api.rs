@@ -8,7 +8,7 @@ use leodos_spacecomp::packet::{
     AssignCollectorPayload, AssignMapperPayload, AssignReducerPayload, BuildError, ParseError,
     SpaceCompHeader, SpaceCompMessage, SpaceCompMessageType,
 };
-use leodos_spacecomp::transport::{LocalMessage, LocalSpaceCompTx, QueueRx, QueuedChunk, Rx, Tx};
+use leodos_spacecomp::transport::{LocalMessage, QueueRx, QueuedChunk, Rx, Tx};
 use leodos_spacecomp::{SpaceCompConfig, SpaceCompError};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
@@ -83,7 +83,7 @@ fn assignment_payload_accessors_decode_addresses() {
 }
 
 #[test]
-fn header_setters_and_completion_types_cover_edge_cases() {
+fn header_setters_cover_edge_cases() {
     let mut header = SpaceCompHeader::new(SpaceCompMessageType::CollectData, 5);
     assert_eq!(header.message_type(), Ok(SpaceCompMessageType::CollectData));
     assert_eq!(header.reserved(), 0);
@@ -94,19 +94,6 @@ fn header_setters_and_completion_types_cover_edge_cases() {
     assert_eq!(header.message_type(), Ok(SpaceCompMessageType::JobResult));
     assert_eq!(header.job_id(), 99);
 
-    assert_eq!(
-        SpaceCompMessageType::CollectData.completion_type(),
-        Some(SpaceCompMessageType::CollectDone)
-    );
-    assert_eq!(
-        SpaceCompMessageType::MapData.completion_type(),
-        Some(SpaceCompMessageType::MapDone)
-    );
-    assert_eq!(
-        SpaceCompMessageType::JobResult.completion_type(),
-        Some(SpaceCompMessageType::ResultDone)
-    );
-    assert_eq!(SpaceCompMessageType::SubmitJob.completion_type(), None);
     assert!(SpaceCompMessageType::try_from(0xfe).is_err());
 }
 
@@ -137,18 +124,12 @@ fn record_iterator_reads_complete_records_only() {
 
 struct CaptureTx {
     sent: std::vec::Vec<std::vec::Vec<u8>>,
-    done_count: u8,
     partition_id: u8,
 }
 
 impl Tx for CaptureTx {
     async fn send(&mut self, data: &[u8]) -> Result<(), SpaceCompError> {
         self.sent.push(data.to_vec());
-        Ok(())
-    }
-
-    async fn done(&mut self) -> Result<(), SpaceCompError> {
-        self.done_count += 1;
         Ok(())
     }
 
@@ -161,7 +142,6 @@ impl Tx for CaptureTx {
 fn batched_writer_flushes_when_buffer_is_full() {
     let mut tx = CaptureTx {
         sent: std::vec::Vec::new(),
-        done_count: 0,
         partition_id: 3,
     };
     let mut buf = [0u8; 4];
@@ -177,59 +157,6 @@ fn batched_writer_flushes_when_buffer_is_full() {
 
     assert_eq!(tx.partition_id(), 3);
     assert_eq!(tx.sent, vec![vec![1, 2, 3, 4], vec![5, 6]]);
-    block_on(tx.done()).unwrap();
-    assert_eq!(tx.done_count, 1);
-}
-
-#[test]
-fn local_transmit_channel_frames_data_and_completion() {
-    let source = Address::satellite(1, 2);
-    let mut queue: FixedVec<LocalMessage<64>, 4> = FixedVec::new();
-
-    {
-        let mut tx =
-            LocalSpaceCompTx::new(&mut queue, source, 77, 6, SpaceCompMessageType::MapData);
-        block_on(tx.send(b"mapped")).unwrap();
-        block_on(tx.done()).unwrap();
-        block_on(tx.flush()).unwrap();
-        assert_eq!(tx.partition_id(), 6);
-    }
-
-    assert_eq!(queue.len(), 2);
-
-    let data = SpaceCompMessage::parse(queue[0].as_slice()).unwrap();
-    assert_eq!(data.message_type(), Ok(SpaceCompMessageType::MapData));
-    assert_eq!(data.job_id(), 77);
-    assert_eq!(data.payload(), b"mapped");
-
-    let done = SpaceCompMessage::parse(queue[1].as_slice()).unwrap();
-    assert_eq!(done.message_type(), Ok(SpaceCompMessageType::MapDone));
-    assert!(done.payload().is_empty());
-}
-
-#[test]
-fn local_transmit_channel_reports_queue_and_completion_errors() {
-    let source = Address::satellite(0, 0);
-    let mut queue: FixedVec<LocalMessage<16>, 1> = FixedVec::new();
-
-    {
-        let mut tx =
-            LocalSpaceCompTx::new(&mut queue, source, 1, 0, SpaceCompMessageType::CollectData);
-        block_on(tx.send(b"first")).unwrap();
-        let err = block_on(tx.send(b"second")).unwrap_err();
-        assert!(matches!(err, SpaceCompError::QueueFull));
-    }
-
-    let mut other_queue: FixedVec<LocalMessage<16>, 1> = FixedVec::new();
-    let mut tx = LocalSpaceCompTx::new(
-        &mut other_queue,
-        source,
-        1,
-        0,
-        SpaceCompMessageType::SubmitJob,
-    );
-    let err = block_on(tx.done()).unwrap_err();
-    assert!(matches!(err, SpaceCompError::Plan(_)));
 }
 
 #[test]

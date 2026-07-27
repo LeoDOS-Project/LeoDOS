@@ -10,9 +10,9 @@
 //! struct MyApp;
 //!
 //! impl SpaceComp for MyApp {
-//!     async fn collect(&mut self, tx: impl Tx) { ... }
-//!     async fn map(&mut self, data: &[u8], tx: impl Tx) { ... }
-//!     async fn reduce(&mut self, rx: impl Rx, tx: impl Tx) { ... }
+//!     async fn collect(&self, tx: impl Tx) { ... }
+//!     async fn map(&self, rx: impl Rx, tx: impl Tx) { ... }
+//!     async fn reduce(&self, rx: impl Rx, tx: impl Tx) { ... }
 //! }
 //!
 //! SpaceCompNode::builder()

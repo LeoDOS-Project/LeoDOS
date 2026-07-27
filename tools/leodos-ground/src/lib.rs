@@ -19,9 +19,9 @@ use leodos_protocols::transport::srspp::machine::sender::SenderConfig;
 use leodos_protocols::transport::srspp::packet::SrsppDataPacket;
 use leodos_protocols::transport::srspp::rto::FixedRto;
 use leodos_spacecomp::job::Job;
-use leodos_spacecomp::packet::Channel;
-use leodos_spacecomp::packet::OpCode;
+use leodos_spacecomp::packet::RoleFailurePayload;
 use leodos_spacecomp::packet::SpaceCompMessage;
+use leodos_spacecomp::packet::SpaceCompMessageType;
 use std::net::SocketAddr;
 use std::time::Duration;
 use zerocopy::network_endian::U32;
@@ -439,8 +439,7 @@ pub async fn wordcount_via_gateway(
     let mut submit_buf = [0u8; SpaceCompMessage::HEADER_SIZE + core::mem::size_of::<Job>()];
     let submit = SpaceCompMessage::builder()
         .buffer(&mut submit_buf)
-        .op_code(OpCode::SubmitJob)
-        .channel(Channel::Control)
+        .message_type(SpaceCompMessageType::SubmitJob)
         .job_id(job_id)
         .payload_len(core::mem::size_of::<Job>())
         .build()
@@ -465,9 +464,6 @@ pub async fn wordcount_via_gateway(
                         .await
                         .map_err(|e| format!("recv: {e}"))?
                     else {
-                        if entries.is_empty() {
-                            continue;
-                        }
                         break;
                     };
                     let msg = SpaceCompMessage::parse(&buf[..len])
@@ -475,8 +471,8 @@ pub async fn wordcount_via_gateway(
                     if msg.job_id() != job_id {
                         continue;
                     }
-                    match (msg.op_code(), msg.channel()) {
-                        (Ok(OpCode::JobResult), Ok(Channel::Result)) => {
+                    match msg.message_type() {
+                        Ok(SpaceCompMessageType::JobResult) => {
                             for rec in msg
                                 .payload()
                                 .chunks_exact(core::mem::size_of::<WordCountRecord>())
@@ -492,7 +488,18 @@ pub async fn wordcount_via_gateway(
                                 entries.push((word, wc.count.get()));
                             }
                         }
-                        (Ok(OpCode::PhaseDone), Ok(Channel::Result)) => break,
+                        Ok(SpaceCompMessageType::RoleFailure) => {
+                            let failure = RoleFailurePayload::parse(msg.payload())
+                                .map_err(|e| format!("parse role failure: {e}"))?;
+                            let role = failure
+                                .role()
+                                .map_err(|e| format!("parse failed role: {e}"))?;
+                            return Err(format!(
+                                "{role:?} assignment {} failed with error {}",
+                                failure.assignment_id(),
+                                failure.error_code()
+                            ));
+                        }
                         _ => continue,
                     }
                 }

@@ -3,6 +3,7 @@
 //! Moved from `apps/spacecomp/fsw/src/roles/coordinator.rs`.
 //! Fully generic — only uses Job, Plan, and assignment payloads.
 
+use core::cell::RefCell;
 use core::mem::size_of;
 
 use crate::job::Job;
@@ -51,12 +52,13 @@ pub async fn send_message<
 >(
     endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Rb, WIN, MTU, MAX_TX, MAX_STREAMS>,
     local_addr: Address,
-    local_messages: &mut Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>,
+    local_messages: &RefCell<Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>>,
     target: Address,
     message: &[u8],
 ) -> Result<(), SpaceCompError> {
     if target == local_addr {
         local_messages
+            .borrow_mut()
             .push(LocalMessage::new(local_addr, message)?)
             .map_err(|_| SpaceCompError::QueueFull)?;
         return Ok(());
@@ -92,7 +94,7 @@ pub async fn start<
     local_point: Point,
     local_addr: Address,
     result_addr: Address,
-    local_messages: &mut Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>,
+    local_messages: &RefCell<Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>>,
     job_id: u16,
     job: Job,
 ) -> Result<CoordinatorState, SpaceCompError> {
@@ -156,7 +158,7 @@ pub async fn reducer_ready<
     buf: &mut [u8],
     local_addr: Address,
     source: Address,
-    local_messages: &mut Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>,
+    local_messages: &RefCell<Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>>,
     state: &mut CoordinatorState,
     assignment_id: u8,
 ) -> Result<(), SpaceCompError> {
@@ -213,7 +215,7 @@ pub async fn mapper_ready<
     buf: &mut [u8],
     local_addr: Address,
     source: Address,
-    local_messages: &mut Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>,
+    local_messages: &RefCell<Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>>,
     state: &mut CoordinatorState,
     assignment_id: u8,
 ) -> Result<bool, SpaceCompError> {
