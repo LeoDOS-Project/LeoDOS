@@ -50,6 +50,8 @@ pub use config::SpaceCompConfig;
 #[cfg(feature = "cfs")]
 pub use error::SpaceCompError;
 #[cfg(feature = "cfs")]
+pub use node::default_limits;
+#[cfg(feature = "cfs")]
 pub use node::CollectAssignment;
 #[cfg(feature = "cfs")]
 pub use node::SpaceComp;

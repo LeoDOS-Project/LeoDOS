@@ -95,11 +95,12 @@ pub struct SpaceCompTx<
     R: Reachable,
     const WIN: usize,
     const MTU: usize,
+    const MESSAGE_BYTES: usize,
 > {
     tx: EndpointSender<'a, 'pool, CfsError, P, S, R, WIN, MTU>,
     job_id: u16,
     data_type: SpaceCompMessageType,
-    buf: [u8; 512],
+    buf: [u8; MESSAGE_BYTES],
 }
 
 impl<
@@ -110,7 +111,8 @@ impl<
         R: Reachable,
         const WIN: usize,
         const MTU: usize,
-    > SpaceCompTx<'a, 'pool, P, S, R, WIN, MTU>
+        const MESSAGE_BYTES: usize,
+    > SpaceCompTx<'a, 'pool, P, S, R, WIN, MTU, MESSAGE_BYTES>
 {
     /// Wraps a per-target endpoint sender. The sender's bound target
     /// is the next-stage destination for this role.
@@ -123,7 +125,7 @@ impl<
             tx,
             job_id,
             data_type,
-            buf: [0u8; 512],
+            buf: [0u8; MESSAGE_BYTES],
         }
     }
 
@@ -178,7 +180,8 @@ impl<
         R: Reachable,
         const WIN: usize,
         const MTU: usize,
-    > Tx for SpaceCompTx<'a, 'pool, P, S, R, WIN, MTU>
+        const MESSAGE_BYTES: usize,
+    > Tx for SpaceCompTx<'a, 'pool, P, S, R, WIN, MTU, MESSAGE_BYTES>
 {
     async fn send(&mut self, data: &[u8]) -> Result<(), SpaceCompError> {
         let m = SpaceCompMessage::builder()
@@ -309,7 +312,7 @@ pub enum AnySpaceCompTx<
     const MAX_MESSAGES: usize,
     const MESSAGE_BYTES: usize,
 > {
-    Remote(SpaceCompTx<'a, 'pool, P, S, R, WIN, MTU>),
+    Remote(SpaceCompTx<'a, 'pool, P, S, R, WIN, MTU, MESSAGE_BYTES>),
     Local(LocalSpaceCompTx<'a, MAX_CHANNELS, MAX_MESSAGES, MESSAGE_BYTES>),
 }
 
@@ -678,7 +681,7 @@ impl<const MAX_CHANNELS: usize, const MAX_MESSAGES: usize, const N: usize> Rx
         &mut self,
         mut f: impl FnMut(&[u8]) -> T,
     ) -> Option<Result<T, SpaceCompError>> {
-        let mut buf = [0u8; 8192];
+        let mut buf = [0u8; N];
         match self.recv(&mut buf).await {
             Some(Ok(len)) => Some(Ok(f(&buf[..len]))),
             Some(Err(error)) => Some(Err(error)),

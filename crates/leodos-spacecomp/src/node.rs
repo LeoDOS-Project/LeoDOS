@@ -38,8 +38,8 @@ use crate::transport::SpaceCompTx;
 use crate::transport::Tx;
 use leodos_protocols::datalink::link::cfs::sb::SbDatalink;
 use leodos_protocols::network::isl::address::Address;
-use leodos_protocols::network::isl::geo::GeoAoi;
 use leodos_protocols::network::isl::address::SpacecraftId;
+use leodos_protocols::network::isl::geo::GeoAoi;
 use leodos_protocols::network::ptp::PointToPoint;
 use leodos_protocols::transport::srspp::api::cfs::CfeClock;
 use leodos_protocols::transport::srspp::api::cfs::EndpointListener;
@@ -68,12 +68,7 @@ pub type Listener<
     const BUF: usize = 4096,
     const RX_BUF: usize = 8192,
     const MAX_STREAMS: usize = 4,
-> = EndpointListener<
-    'a,
-    CfsError,
-    ReceiverMachine<WIN, MAX_PAYLOAD, BUF, RX_BUF>,
-    MAX_STREAMS,
->;
+> = EndpointListener<'a, CfsError, ReceiverMachine<WIN, MAX_PAYLOAD, BUF, RX_BUF>, MAX_STREAMS>;
 
 /// Sender handle alias used by SpaceCoMP role functions.
 pub type Sender<
@@ -85,15 +80,35 @@ pub type Sender<
     const MTU: usize = 512,
 > = EndpointSender<'a, 'pool, CfsError, MemPool, S, Re, WIN, MTU>;
 
-const MAX_JOBS: usize = 4;
-const MAX_CHUNK_BYTES: usize = 512;
-const MAX_LOCAL_MESSAGES: usize = 32;
-const LOCAL_MESSAGE_BYTES: usize = 512;
-const DISPATCH_BUF: usize = 8192;
-const MAX_INPUT_CHANNELS: usize = MAX_JOBS * 2;
-const MAX_INPUT_MESSAGES: usize = 32;
-const MAX_ROLE_TASKS: usize = MAX_JOBS * 3;
-const MAX_ROLE_TASK_SIZE: usize = 4096;
+/// Capacities used by [`SpaceCompNode::start`].
+pub mod default_limits {
+    /// Packets retained in one SRSPP sender or receiver window.
+    pub const WINDOW_SIZE: usize = 8;
+    /// Maximum size of one Space Packet.
+    pub const PACKET_BYTES: usize = 512;
+    /// Bytes retained by one SRSPP sender.
+    pub const SEND_BYTES: usize = 4096;
+    /// Bytes retained for out-of-order SRSPP packets.
+    pub const OUT_OF_ORDER_BYTES: usize = 4096;
+    /// Maximum reassembled SRSPP message size.
+    pub const REASSEMBLY_BYTES: usize = 8192;
+    /// Concurrent outgoing SRSPP connections.
+    pub const OUTGOING_CONNECTIONS: usize = 4;
+    /// Concurrent incoming SRSPP connections.
+    pub const INCOMING_CONNECTIONS: usize = 4;
+    /// Entries retained for each role and for coordinator state.
+    pub const JOBS: usize = 4;
+    /// Messages waiting in the local and role-input queues.
+    pub const QUEUED_MESSAGES: usize = 32;
+    /// Maximum bytes retained for one SpaceComp message.
+    pub const MESSAGE_BYTES: usize = 512;
+    /// Mapper and Reducer input channels retained by one node.
+    pub const INPUT_CHANNELS: usize = JOBS * 2;
+    /// Concurrent asynchronous role invocations.
+    pub const ROLE_TASKS: usize = JOBS * 3;
+    /// Storage reserved for each asynchronous role invocation.
+    pub const ROLE_TASK_BYTES: usize = 4096;
+}
 
 struct MapperState {
     job_id: u16,
@@ -135,9 +150,9 @@ enum AcceptedMessage {
     Ignore,
 }
 
-fn dispatch_message(
+fn dispatch_message<const DISPATCH_BYTES: usize>(
     message: &[u8],
-    buffer: &mut [u8; DISPATCH_BUF],
+    buffer: &mut [u8; DISPATCH_BYTES],
 ) -> ReceiveDecision<AcceptedMessage> {
     if message.len() > buffer.len() {
         return ReceiveDecision::Accept(AcceptedMessage::Ignore);
@@ -161,11 +176,16 @@ fn input_result(
     }
 }
 
-fn accept_network_message(
+fn accept_network_message<
+    const DISPATCH_BYTES: usize,
+    const MAX_INPUT_CHANNELS: usize,
+    const MAX_INPUT_MESSAGES: usize,
+    const MAX_MESSAGE_BYTES: usize,
+>(
     message: &[u8],
-    dispatch_buffer: &mut [u8; DISPATCH_BUF],
+    dispatch_buffer: &mut [u8; DISPATCH_BYTES],
     input_channels: &RefCell<
-        InputChannels<MAX_INPUT_CHANNELS, MAX_INPUT_MESSAGES, MAX_CHUNK_BYTES>,
+        InputChannels<MAX_INPUT_CHANNELS, MAX_INPUT_MESSAGES, MAX_MESSAGE_BYTES>,
     >,
 ) -> ReceiveDecision<AcceptedMessage> {
     let Ok(message_view) = SpaceCompMessage::parse(message) else {
@@ -278,27 +298,98 @@ impl CollectAssignment {
 }
 
 impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
-    /// Starts the node with default SRSPP buffer sizes.
+    /// Starts the node with the capacities in [`default_limits`].
     pub fn start<A: SpaceComp>(self) -> !
     where
         F: FnOnce() -> Result<A, SpaceCompError>,
     {
+        self.start_with_limits::<
+            A,
+            { default_limits::WINDOW_SIZE },
+            { default_limits::PACKET_BYTES },
+            { default_limits::SEND_BYTES },
+            { default_limits::OUT_OF_ORDER_BYTES },
+            { default_limits::REASSEMBLY_BYTES },
+            { default_limits::OUTGOING_CONNECTIONS },
+            { default_limits::INCOMING_CONNECTIONS },
+            { default_limits::JOBS },
+            { default_limits::QUEUED_MESSAGES },
+            { default_limits::MESSAGE_BYTES },
+            { default_limits::INPUT_CHANNELS },
+            { default_limits::ROLE_TASKS },
+            { default_limits::ROLE_TASK_BYTES },
+        >()
+    }
+
+    /// Starts the node with capacities selected by the mission.
+    ///
+    /// The const parameters configure the SRSPP window, packet size, sender
+    /// storage, out-of-order storage, reassembly storage, outgoing connections,
+    /// and incoming connections, followed by SpaceCoMP job entries, queued
+    /// messages, message size, input channels, role tasks, and bytes reserved
+    /// for each role task.
+    pub fn start_with_limits<
+        A: SpaceComp,
+        const WIN: usize,
+        const MTU: usize,
+        const TX_BUF: usize,
+        const REORDER_BUF: usize,
+        const REASSEMBLY_BUF: usize,
+        const MAX_TX: usize,
+        const MAX_STREAMS: usize,
+        const MAX_JOBS: usize,
+        const MAX_MESSAGES: usize,
+        const MESSAGE_BYTES: usize,
+        const MAX_INPUT_CHANNELS: usize,
+        const MAX_ROLE_TASKS: usize,
+        const MAX_ROLE_TASK_SIZE: usize,
+    >(
+        self,
+    ) -> !
+    where
+        F: FnOnce() -> Result<A, SpaceCompError>,
+    {
         leodos_libcfs::runtime::Runtime::new().run(async {
-            if let Err(e) = self.run::<A, 8, 4096, 512, 8192, 4, 4>().await {
+            if let Err(e) = self
+                .run::<
+                    A,
+                    WIN,
+                    MTU,
+                    TX_BUF,
+                    REORDER_BUF,
+                    REASSEMBLY_BUF,
+                    MAX_TX,
+                    MAX_STREAMS,
+                    MAX_JOBS,
+                    MAX_MESSAGES,
+                    MESSAGE_BYTES,
+                    MAX_INPUT_CHANNELS,
+                    MAX_ROLE_TASKS,
+                    MAX_ROLE_TASK_SIZE,
+                >()
+                .await
+            {
                 let _ = log!("SpaceCoMP node exited: {}", e);
             }
         })
     }
 
-    /// Runs the node with custom SRSPP buffer sizes.
+    /// Runs the node with capacities selected by the mission.
     pub async fn run<
         A: SpaceComp,
         const WIN: usize,
-        const BUF: usize,
         const MTU: usize,
-        const RX_BUF: usize,
+        const TX_BUF: usize,
+        const REORDER_BUF: usize,
+        const REASSEMBLY_BUF: usize,
         const MAX_TX: usize,
         const MAX_STREAMS: usize,
+        const MAX_JOBS: usize,
+        const MAX_MESSAGES: usize,
+        const MESSAGE_BYTES: usize,
+        const MAX_INPUT_CHANNELS: usize,
+        const MAX_ROLE_TASKS: usize,
+        const MAX_ROLE_TASK_SIZE: usize,
     >(
         self,
     ) -> Result<(), SpaceCompError>
@@ -355,12 +446,19 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             MemPool,
             S,
             R,
-            ReceiverMachine<WIN, MTU, BUF, RX_BUF>,
+            ReceiverMachine<WIN, MTU, REORDER_BUF, REASSEMBLY_BUF>,
             WIN,
             MTU,
             MAX_TX,
             MAX_STREAMS,
-        > = SrsppEndpoint::new(&pool, BUF, sender_config, receiver_config, store, reachable)?;
+        > = SrsppEndpoint::new(
+            &pool,
+            TX_BUF,
+            sender_config,
+            receiver_config,
+            store,
+            reachable,
+        )?;
 
         let mut listener = endpoint
             .listener()
@@ -371,7 +469,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
         let mut app = (app_fn)()?;
         app.init()?;
         let shell = config.shell();
-        let mut recv_buf = [0u8; DISPATCH_BUF];
+        let mut recv_buf = [0u8; REASSEMBLY_BUF];
         let mut msg_buf = [0u8; SpaceCompMessage::MAX_ASSIGN_SIZE];
 
         let dispatch = async {
@@ -380,11 +478,10 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             let mut reducers: Vec<ReducerState, MAX_JOBS> = Vec::new();
             let mut coordinators: Vec<crate::coordinator::CoordinatorState, MAX_JOBS> = Vec::new();
             let mut streams: Vec<StreamContext, MAX_STREAMS> = Vec::new();
-            let local_messages: RefCell<
-                Vec<LocalMessage<LOCAL_MESSAGE_BYTES>, MAX_LOCAL_MESSAGES>,
-            > = RefCell::new(Vec::new());
+            let local_messages: RefCell<Vec<LocalMessage<MESSAGE_BYTES>, MAX_MESSAGES>> =
+                RefCell::new(Vec::new());
             let input_channels: RefCell<
-                InputChannels<MAX_INPUT_CHANNELS, MAX_INPUT_MESSAGES, MAX_CHUNK_BYTES>,
+                InputChannels<MAX_INPUT_CHANNELS, MAX_MESSAGES, MESSAGE_BYTES>,
             > = RefCell::new(InputChannels::new());
             let role_completions: RefCell<Vec<RoleCompletion, MAX_ROLE_TASKS>> =
                 RefCell::new(Vec::new());
@@ -764,8 +861,11 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                         let ground_tx = endpoint.sender(ground_addr).map_err(|_| {
                             SpaceCompError::Plan("reducer sender allocation failed")
                         })?;
-                        let mut stx =
-                            SpaceCompTx::new(ground_tx, job_id, SpaceCompMessageType::JobResult);
+                        let mut stx = SpaceCompTx::<_, _, _, WIN, MTU, MESSAGE_BYTES>::new(
+                            ground_tx,
+                            job_id,
+                            SpaceCompMessageType::JobResult,
+                        );
                         input_channels.borrow_mut().open(
                             job_id,
                             InputRole::Reducer,
@@ -959,12 +1059,12 @@ mod tests {
     #[test]
     fn network_message_waits_until_the_input_channel_has_space() {
         let channels = RefCell::new(InputChannels::<
-            MAX_INPUT_CHANNELS,
-            MAX_INPUT_MESSAGES,
-            MAX_CHUNK_BYTES,
+            { default_limits::INPUT_CHANNELS },
+            { default_limits::QUEUED_MESSAGES },
+            { default_limits::MESSAGE_BYTES },
         >::new());
         channels.borrow_mut().open(7, InputRole::Mapper, 1).unwrap();
-        for _ in 0..MAX_INPUT_MESSAGES {
+        for _ in 0..default_limits::QUEUED_MESSAGES {
             channels
                 .borrow_mut()
                 .push_data(7, InputRole::Mapper, b"queued")
@@ -980,14 +1080,14 @@ mod tests {
             .build()
             .unwrap();
         message.payload_mut().copy_from_slice(b"next");
-        let mut dispatch_buffer = [0u8; DISPATCH_BUF];
+        let mut dispatch_buffer = [0u8; default_limits::REASSEMBLY_BYTES];
 
         assert!(matches!(
             accept_network_message(message.as_bytes(), &mut dispatch_buffer, &channels),
             ReceiveDecision::Retry
         ));
 
-        let mut received = [0u8; MAX_CHUNK_BYTES];
+        let mut received = [0u8; default_limits::MESSAGE_BYTES];
         let mut receiver = ChannelRx::new(&channels, 7, InputRole::Mapper);
         let len = futures::executor::block_on(receiver.recv(&mut received))
             .unwrap()

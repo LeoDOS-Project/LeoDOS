@@ -151,11 +151,10 @@ closes remains open.
 ## Capacity Configuration
 
 The document specifies that each mission configures the amount of capacity that
-SpaceCoMP reserves. The current `start()` method hard-codes the SRSPP
-defaults, and the limits for active roles and local messages are private
-constants.
+SpaceCoMP reserves. `start()` uses the documented defaults, while
+`start_with_limits()` accepts the capacities selected by a mission.
 
-- [ ] Expose every SpaceCoMP and SRSPP capacity as mission configuration.
+- [x] Expose every SpaceCoMP and SRSPP capacity as mission configuration.
 - [ ] Reject a job plan before assignment when it would exceed the limits of a
   satellite selected for that job.
 
