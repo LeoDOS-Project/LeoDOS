@@ -256,8 +256,8 @@ report.
 The SpaceCoMP profile places complete Space Packets in TC, TM, and AOS transfer
 frames. It does not split one Space Packet between frames.
 
-- [ ] Enforce the complete-packet rule in the frame writers used by SpaceCoMP.
-- [ ] Test several packets in one frame and rejection when the next complete
+- [x] Enforce the complete-packet rule in the frame writers used by SpaceCoMP.
+- [x] Test several packets in one frame and rejection when the next complete
   packet does not fit.
 
 ## cFE Telemetry Secondary Header

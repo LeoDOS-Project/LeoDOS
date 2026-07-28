@@ -1,0 +1,141 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::mem::size_of;
+use std::rc::Rc;
+
+use futures::executor::block_on;
+use leodos_protocols::coding::CodingWrite;
+use leodos_protocols::datalink::framing::sdlp::tc::{
+    BypassFlag, ControlFlag, TcFrameWriter, TcFrameWriterConfig, TelecommandTransferFrame,
+};
+use leodos_protocols::datalink::link::framed::{DatalinkError, DatalinkWriter};
+use leodos_protocols::datalink::security::NoSecurity;
+use leodos_protocols::datalink::spp::{
+    Apid, PacketType, PrimaryHeader, SecondaryHeaderFlag, SequenceCount, SequenceFlag, SpacePacket,
+};
+use leodos_protocols::datalink::DatalinkWrite;
+use leodos_protocols::ids::{Scid, Vcid};
+
+#[derive(Clone)]
+struct CapturedFrames(Rc<RefCell<VecDeque<Vec<u8>>>>);
+
+impl CapturedFrames {
+    fn new() -> Self {
+        Self(Rc::new(RefCell::new(VecDeque::new())))
+    }
+
+    fn take(&self) -> Vec<Vec<u8>> {
+        self.0.borrow_mut().drain(..).collect()
+    }
+}
+
+impl CodingWrite for CapturedFrames {
+    type Error = Infallible;
+
+    async fn write(&mut self, data: &[u8]) -> Result<(), Self::Error> {
+        self.0.borrow_mut().push_back(data.to_vec());
+        Ok(())
+    }
+}
+
+fn packet(payload: &[u8], sequence: u16) -> Vec<u8> {
+    let mut bytes = vec![0; size_of::<PrimaryHeader>() + payload.len()];
+    let packet = SpacePacket::builder()
+        .buffer(&mut bytes)
+        .apid(Apid::new(1).unwrap())
+        .packet_type(PacketType::Telecommand)
+        .sequence_count(SequenceCount::from(sequence))
+        .secondary_header(SecondaryHeaderFlag::Absent)
+        .sequence_flag(SequenceFlag::Unsegmented)
+        .data_len(payload.len())
+        .build()
+        .unwrap();
+    packet.data_field_mut().copy_from_slice(payload);
+    bytes
+}
+
+fn writer(
+    max_data_field_len: usize,
+    output: CapturedFrames,
+) -> DatalinkWriter<TcFrameWriter<128>, CapturedFrames, NoSecurity> {
+    let frame_writer = TcFrameWriter::new(TcFrameWriterConfig {
+        scid: Scid::new(1),
+        vcid: Vcid::new(0),
+        bypass: BypassFlag::TypeA,
+        control: ControlFlag::TypeD,
+        max_data_field_len,
+    });
+    DatalinkWriter::builder()
+        .frame_writer(frame_writer)
+        .coding_writer(output)
+        .security(NoSecurity)
+        .build()
+}
+
+#[test]
+fn several_complete_packets_share_one_transfer_frame() {
+    block_on(async {
+        let first = packet(b"one", 0);
+        let second = packet(b"two", 1);
+        let output = CapturedFrames::new();
+        let mut writer = writer(first.len() + second.len(), output.clone());
+
+        writer.write(&first).await.unwrap();
+        writer.write(&second).await.unwrap();
+        writer.flush().await.unwrap();
+
+        let frames = output.take();
+        assert_eq!(frames.len(), 1);
+        let frame = TelecommandTransferFrame::parse(&frames[0]).unwrap();
+        assert_eq!(frame.data_field(), [first, second].concat());
+    });
+}
+
+#[test]
+fn packet_that_does_not_fit_starts_the_next_transfer_frame() {
+    block_on(async {
+        let first = packet(b"first", 0);
+        let second = packet(b"second", 1);
+        let output = CapturedFrames::new();
+        let mut writer = writer(first.len().max(second.len()), output.clone());
+
+        writer.write(&first).await.unwrap();
+        writer.write(&second).await.unwrap();
+        writer.flush().await.unwrap();
+
+        let frames = output.take();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(
+            TelecommandTransferFrame::parse(&frames[0])
+                .unwrap()
+                .data_field(),
+            first
+        );
+        assert_eq!(
+            TelecommandTransferFrame::parse(&frames[1])
+                .unwrap()
+                .data_field(),
+            second
+        );
+    });
+}
+
+#[test]
+fn incomplete_and_oversized_packets_are_rejected() {
+    block_on(async {
+        let complete = packet(b"payload", 0);
+        let output = CapturedFrames::new();
+        let mut writer = writer(complete.len() - 1, output.clone());
+
+        assert!(matches!(
+            writer.write(&complete[..complete.len() - 1]).await,
+            Err(DatalinkError::InvalidPacket)
+        ));
+        assert!(matches!(
+            writer.write(&complete).await,
+            Err(DatalinkError::FrameTooLarge)
+        ));
+        assert!(output.take().is_empty());
+    });
+}

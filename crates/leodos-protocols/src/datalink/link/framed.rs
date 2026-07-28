@@ -23,6 +23,9 @@ pub enum DatalinkError<E> {
     /// The underlying coding layer returned an error.
     #[error("link error: {0}")]
     Link(E),
+    /// The supplied data is not exactly one complete Space Packet.
+    #[error("invalid space packet")]
+    InvalidPacket,
     /// The data exceeds the maximum frame data length.
     #[error("frame too large")]
     FrameTooLarge,
@@ -103,6 +106,11 @@ where
     type Error = DatalinkError<W::Error>;
 
     async fn write(&mut self, data: &[u8]) -> Result<(), Self::Error> {
+        let packet = SpacePacket::parse(data).map_err(|_| DatalinkError::InvalidPacket)?;
+        if packet.primary_header.packet_len() != data.len() {
+            return Err(DatalinkError::InvalidPacket);
+        }
+
         match self.frame_writer.push(data) {
             Ok(()) => Ok(()),
             Err(PushError::TooLarge) => Err(DatalinkError::FrameTooLarge),
