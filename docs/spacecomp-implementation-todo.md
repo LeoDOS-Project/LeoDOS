@@ -103,7 +103,7 @@ Job-identifier lifetime and complete byte-level verification remain open.
 - [x] Use the message codes specified in the appendix.
 - [ ] Enforce job-identifier uniqueness among active jobs and allow reuse after
   completion.
-- [ ] Verify every fixed payload against the appendix with byte-level tests.
+- [x] Verify every fixed payload against the appendix with byte-level tests.
 
 ## Channels and Backpressure
 

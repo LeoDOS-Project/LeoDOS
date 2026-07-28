@@ -573,7 +573,16 @@ impl BuildError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::job::{AssignmentSolver, ReducerPlacement};
+    use leodos_protocols::network::isl::geo::{GeoAoi, LatLon};
     use zerocopy::IntoBytes;
+
+    #[test]
+    fn common_header_matches_the_documented_layout() {
+        let header = SpaceCompHeader::new(SpaceCompMessageType::MapData, 0x1234);
+
+        assert_eq!(header.as_bytes(), &[0x11, 0x00, 0x12, 0x34]);
+    }
 
     #[test]
     fn test_message_roundtrip() {
@@ -608,21 +617,56 @@ mod tests {
 
     #[test]
     fn test_all_message_types_roundtrip() {
-        for code in [
-            SpaceCompMessageType::SubmitJob,
-            SpaceCompMessageType::AssignCollector,
-            SpaceCompMessageType::AssignMapper,
-            SpaceCompMessageType::AssignReducer,
-            SpaceCompMessageType::MapperReady,
-            SpaceCompMessageType::ReducerReady,
-            SpaceCompMessageType::CollectData,
-            SpaceCompMessageType::MapData,
-            SpaceCompMessageType::RoleFailure,
-            SpaceCompMessageType::JobResult,
+        for (code, expected) in [
+            (SpaceCompMessageType::SubmitJob, 0x00),
+            (SpaceCompMessageType::AssignCollector, 0x01),
+            (SpaceCompMessageType::AssignMapper, 0x02),
+            (SpaceCompMessageType::AssignReducer, 0x03),
+            (SpaceCompMessageType::MapperReady, 0x04),
+            (SpaceCompMessageType::ReducerReady, 0x05),
+            (SpaceCompMessageType::CollectData, 0x10),
+            (SpaceCompMessageType::MapData, 0x11),
+            (SpaceCompMessageType::RoleFailure, 0x20),
+            (SpaceCompMessageType::JobResult, 0x30),
         ] {
             let val = code as u8;
+            assert_eq!(val, expected);
             assert_eq!(SpaceCompMessageType::try_from(val), Ok(code));
         }
+    }
+
+    #[test]
+    fn job_payload_matches_the_documented_layout() {
+        let job = crate::job::Job::builder()
+            .geo_aoi(GeoAoi::new(
+                LatLon::new(1.0, 2.0),
+                LatLon::new(-1.0, -2.0),
+            ))
+            .data_volume_bytes(0x0102_0304_0506_0708)
+            .map_processing_factor(1.0)
+            .reduce_processing_factor(2.0)
+            .map_reduction_factor(4.0)
+            .reduce_reduction_factor(8.0)
+            .ascending_only(true)
+            .solver(AssignmentSolver::JonkerVolgenant)
+            .reducer_placement(ReducerPlacement::LineOfSight)
+            .build();
+
+        assert_eq!(
+            job.as_bytes(),
+            &[
+                0x3f, 0x80, 0x00, 0x00, // upper-left latitude: 1.0
+                0x40, 0x00, 0x00, 0x00, // upper-left longitude: 2.0
+                0xbf, 0x80, 0x00, 0x00, // lower-right latitude: -1.0
+                0xc0, 0x00, 0x00, 0x00, // lower-right longitude: -2.0
+                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, // data volume
+                0x3f, 0x80, 0x00, 0x00, // Map processing factor: 1.0
+                0x40, 0x00, 0x00, 0x00, // Reduce processing factor: 2.0
+                0x40, 0x80, 0x00, 0x00, // Map reduction factor: 4.0
+                0x41, 0x00, 0x00, 0x00, // Reduce reduction factor: 8.0
+                0x0b, // ascending, Jonker-Volgenant, line-of-sight reducer
+            ]
+        );
     }
 
     #[test]
