@@ -32,7 +32,8 @@ ground station that should receive the result. The Reducer sends its result to
 that address, and ISL routing selects the satellite that forwards it to ground.
 
 The Reducer now receives the submitting ground-station address and sends the
-result there directly. End-to-end regression coverage remains to be added.
+result there directly. A regression test verifies that the coordinator retains
+this address for both reducer-placement policies.
 
 - [x] Replace the reducer assignment's `los_addr` with the target ground-station
   address.
@@ -40,7 +41,7 @@ result there directly. End-to-end regression coverage remains to be added.
   reducer output directly to that address.
 - [x] Remove the coordinator's result relay after direct routing is in place.
 - [x] Return result acknowledgments to the Reducer that sent the result.
-- [ ] Test direct result delivery for both reducer-placement policies.
+- [x] Test direct result delivery for both reducer-placement policies.
 
 ## Assignment Readiness
 

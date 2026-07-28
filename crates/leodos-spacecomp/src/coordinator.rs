@@ -9,7 +9,7 @@ use core::mem::size_of;
 use crate::job::Job;
 use crate::packet::AssignCollectorPayload;
 use crate::packet::AssignMapperPayload;
-use crate::packet::AssignReducerPayload;
+use crate::packet::encode_reducer_assignment;
 use crate::packet::SpaceCompMessage;
 use crate::packet::SpaceCompMessageType;
 use crate::plan::Plan;
@@ -110,18 +110,7 @@ pub async fn start<
         plan.reducer.sat
     )?;
 
-    let payload = AssignReducerPayload::builder()
-        .ground_addr(result_addr)
-        .assignment_id(0)
-        .mapper_count(plan.mappers.len() as u8)
-        .build();
-    let m = SpaceCompMessage::builder()
-        .buffer(buf)
-        .message_type(SpaceCompMessageType::AssignReducer)
-        .job_id(job_id)
-        .payload_len(size_of::<AssignReducerPayload>())
-        .build()?;
-    m.payload_mut().copy_from_slice(payload.as_bytes());
+    let m = encode_reducer_assignment(buf, job_id, result_addr, plan.mappers.len() as u8)?;
     send_message(
         endpoint,
         local_addr,

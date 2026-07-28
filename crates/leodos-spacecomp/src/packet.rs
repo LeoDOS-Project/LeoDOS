@@ -1,7 +1,7 @@
 //! SpaceCoMP message format.
 //!
-//! Used by the coordinator to assign roles (collector, mapper, reducer)
-//! to satellites, and by satellites to report phase completion.
+//! Used to submit jobs, assign roles, exchange role data, report failures,
+//! and return results.
 
 use bon::bon;
 use core::mem::size_of;
@@ -27,18 +27,18 @@ pub type SubmitJobPayload = crate::job::Job;
 /// A job proceeds in phases: the coordinator assigns roles to
 /// satellites, collectors send data chunks to mappers, mappers
 /// forward intermediate results to the reducer, and the reducer
-/// sends the final result back to the coordinator.
+/// sends the final result to ground.
 ///
 /// ```text
-///  Coordinator                Collector         Mapper         Reducer
-///      │                          │                │               │
-///      ├─ AssignCollector ───────►│                │               │
-///      ├─ AssignMapper ───────────┼───────────────►│               │
-///      ├─ AssignReducer ──────────┼───────────────►┼──────────────►│
-///      │                          │                │               │
-///      │                          ├─ CollectData ─►│               │
-///      │                          │                ├─ MapData ───►│
-///      │◄─────────────────────────┼── JobResult ───┼───────────────┤
+///  Coordinator             Collector         Mapper         Reducer       Ground
+///      │                       │                │               │             │
+///      ├─ AssignCollector ────►│                │               │             │
+///      ├─ AssignMapper ────────┼───────────────►│               │             │
+///      ├─ AssignReducer ───────┼────────────────┼──────────────►│             │
+///      │                       │                │               │             │
+///      │                       ├─ CollectData ─►│               │             │
+///      │                       │                ├─ MapData ───►│             │
+///      │                       │                │               ├─ JobResult ►│
 /// ```
 #[repr(u8)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -61,7 +61,7 @@ pub enum SpaceCompMessageType {
     MapData = 0x11,
     /// Application code failed while executing an assigned role.
     RoleFailure = 0x20,
-    /// Reducer output returned to the coordinator or ground path.
+    /// Reducer output returned to ground.
     JobResult = 0x30,
 }
 
@@ -404,6 +404,28 @@ impl AssignReducerPayload {
     }
 }
 
+#[cfg(any(feature = "cfs", test))]
+pub(crate) fn encode_reducer_assignment<'a>(
+    buffer: &'a mut [u8],
+    job_id: u16,
+    ground_addr: Address,
+    mapper_count: u8,
+) -> Result<&'a mut SpaceCompMessage, BuildError> {
+    let payload = AssignReducerPayload::builder()
+        .ground_addr(ground_addr)
+        .assignment_id(0)
+        .mapper_count(mapper_count)
+        .build();
+    let message = SpaceCompMessage::builder()
+        .buffer(buffer)
+        .message_type(SpaceCompMessageType::AssignReducer)
+        .job_id(job_id)
+        .payload_len(size_of::<AssignReducerPayload>())
+        .build()?;
+    message.payload_mut().copy_from_slice(payload.as_bytes());
+    Ok(message)
+}
+
 /// Payload returned when an assigned Mapper or Reducer is ready.
 #[repr(C)]
 #[derive(Debug, FromBytes, IntoBytes, Unaligned, KnownLayout, Immutable, Clone, Copy)]
@@ -605,6 +627,8 @@ mod tests {
     use super::*;
     use crate::job::{AssignmentSolver, ReducerPlacement};
     use leodos_protocols::network::isl::geo::{GeoAoi, LatLon};
+    use leodos_protocols::network::isl::shell::Shell;
+    use leodos_protocols::network::isl::torus::{Point, Torus};
     use zerocopy::IntoBytes;
 
     #[test]
@@ -755,6 +779,50 @@ mod tests {
             .mapper_count(5)
             .build();
         assert_eq!(reducer.as_bytes(), &[0, 3, 0, 5]);
+    }
+
+    #[test]
+    fn reducer_assignments_keep_the_ground_result_address_for_both_placement_policies() {
+        let shell = Shell::new(Torus::new(20, 72), 550_000.0, 87.0);
+        let line_of_sight = Point::new(0, 36);
+        let ground_addr = Address::ground(7);
+        let mut reducers = [Point::new(0, 0); 2];
+
+        for (index, placement) in [
+            ReducerPlacement::CenterOfAoi,
+            ReducerPlacement::LineOfSight,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let job = crate::job::Job::builder()
+                .geo_aoi(GeoAoi::new(
+                    LatLon::new(10.0, -5.0),
+                    LatLon::new(-10.0, 5.0),
+                ))
+                .data_volume_bytes(1_000_000)
+                .reducer_placement(placement)
+                .build();
+            let plan = job.plan::<64>(shell, line_of_sight).unwrap();
+            reducers[index] = plan.reducer;
+
+            let mut buffer = [0u8; SpaceCompMessage::MAX_ASSIGN_SIZE];
+            let message = encode_reducer_assignment(
+                &mut buffer,
+                42,
+                ground_addr,
+                plan.mappers.len() as u8,
+            )
+            .unwrap();
+            let payload: AssignReducerPayload =
+                message.parse_payload(ParseError::AssignReducer).unwrap();
+
+            assert_eq!(payload.ground_addr(), ground_addr);
+            assert_eq!(payload.mapper_count(), plan.mappers.len() as u8);
+        }
+
+        assert_ne!(reducers[0], reducers[1]);
+        assert_eq!(reducers[1], line_of_sight);
     }
 
     #[test]
