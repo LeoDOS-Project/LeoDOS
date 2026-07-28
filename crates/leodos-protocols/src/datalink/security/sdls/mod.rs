@@ -112,6 +112,14 @@ pub enum Error {
     /// The frame is too short to contain a Security Header.
     #[error("frame too short to contain Security Header")]
     FrameTooShort,
+    /// The protected frame does not fit in its transfer-frame length field.
+    #[error("frame too long: maximum {maximum} bytes, got {actual}")]
+    FrameTooLong {
+        /// Maximum frame size represented by the length field.
+        maximum: usize,
+        /// Actual protected frame size.
+        actual: usize,
+    },
     /// MAC verification failed.
     #[error("MAC verification failed")]
     MacVerificationFailed,

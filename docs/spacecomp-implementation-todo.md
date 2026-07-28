@@ -259,6 +259,8 @@ frames. It does not split one Space Packet between frames.
 - [x] Enforce the complete-packet rule in the frame writers used by SpaceCoMP.
 - [x] Test several packets in one frame and rejection when the next complete
   packet does not fit.
+- [x] Insert and remove SDLS fields around the frame data while preserving an
+  existing frame trailer and updating variable-length frame headers.
 
 ## cFE Telemetry Secondary Header
 

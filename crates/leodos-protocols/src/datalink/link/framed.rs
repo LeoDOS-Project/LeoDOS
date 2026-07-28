@@ -82,7 +82,8 @@ where
             .finish()
             .map_err(|_| DatalinkError::BuildError)?;
 
-        if frame.len() > self.scratch.len() {
+        let secured_capacity = frame.len() + self.security.overhead();
+        if secured_capacity > self.scratch.len() {
             return Err(DatalinkError::FrameTooLarge);
         }
         let len = frame.len();
@@ -90,7 +91,7 @@ where
 
         let secured_len = self
             .security
-            .apply(&mut self.scratch[..len])
+            .apply(&mut self.scratch[..secured_capacity], len)
             .map_err(|_| DatalinkError::Security)?;
 
         self.coding_writer
@@ -196,13 +197,13 @@ where
             return Ok(0);
         }
 
-        let _secured_len = self
+        let frame_len = self
             .security
             .process(&mut frame_buf[..len])
             .map_err(|_| DatalinkError::Security)?;
 
         self.frame_reader
-            .feed(len)
+            .feed(frame_len)
             .map_err(|_| DatalinkError::InvalidFrame)?;
         self.pos = 0;
 
