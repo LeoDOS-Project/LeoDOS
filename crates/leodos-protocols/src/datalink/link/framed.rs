@@ -9,13 +9,13 @@ use bon::bon;
 
 use crate::coding::CodingRead;
 use crate::coding::CodingWrite;
-use crate::datalink::DatalinkRead;
-use crate::datalink::DatalinkWrite;
 use crate::datalink::framing::FrameRead;
 use crate::datalink::framing::FrameWrite;
 use crate::datalink::framing::PushError;
 use crate::datalink::security::SecurityProcessor;
 use crate::datalink::spp::SpacePacket;
+use crate::datalink::DatalinkRead;
+use crate::datalink::DatalinkWrite;
 
 /// Errors that can occur during link channel operations.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -82,7 +82,10 @@ where
             .finish()
             .map_err(|_| DatalinkError::BuildError)?;
 
-        let len = frame.len().min(2048);
+        if frame.len() > self.scratch.len() {
+            return Err(DatalinkError::FrameTooLarge);
+        }
+        let len = frame.len();
         self.scratch[..len].copy_from_slice(&frame[..len]);
 
         let secured_len = self

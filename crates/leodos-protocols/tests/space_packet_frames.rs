@@ -9,6 +9,7 @@ use leodos_protocols::coding::CodingWrite;
 use leodos_protocols::datalink::framing::sdlp::tc::{
     BypassFlag, ControlFlag, TcFrameWriter, TcFrameWriterConfig, TelecommandTransferFrame,
 };
+use leodos_protocols::datalink::framing::sdlp::tm::{TmFrameWriter, TmFrameWriterConfig};
 use leodos_protocols::datalink::link::framed::{DatalinkError, DatalinkWriter};
 use leodos_protocols::datalink::security::NoSecurity;
 use leodos_protocols::datalink::spp::{
@@ -134,6 +135,31 @@ fn incomplete_and_oversized_packets_are_rejected() {
         ));
         assert!(matches!(
             writer.write(&complete).await,
+            Err(DatalinkError::FrameTooLarge)
+        ));
+        assert!(output.take().is_empty());
+    });
+}
+
+#[test]
+fn frame_larger_than_the_link_scratch_buffer_is_rejected() {
+    block_on(async {
+        let packet = packet(&vec![0; 2040], 0);
+        let output = CapturedFrames::new();
+        let frame_writer = TmFrameWriter::<4096>::new(TmFrameWriterConfig {
+            scid: Scid::new(1),
+            vcid: Vcid::new(0),
+            max_data_field_len: packet.len(),
+        });
+        let mut writer = DatalinkWriter::builder()
+            .frame_writer(frame_writer)
+            .coding_writer(output.clone())
+            .security(NoSecurity)
+            .build();
+
+        writer.write(&packet).await.unwrap();
+        assert!(matches!(
+            writer.flush().await,
             Err(DatalinkError::FrameTooLarge)
         ));
         assert!(output.take().is_empty());
