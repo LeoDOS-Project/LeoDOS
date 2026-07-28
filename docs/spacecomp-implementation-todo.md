@@ -206,10 +206,10 @@ operation. A message that requires more packets than the available slots can
 therefore return `WindowFull` after its first packets have already been
 queued.
 
-- [ ] Continue segmenting a message as acknowledgments release window slots.
-- [ ] Avoid leaving part of a message queued when segmentation returns an
+- [x] Continue segmenting a message as acknowledgments release window slots.
+- [x] Avoid leaving part of a message queued when segmentation returns an
   error.
-- [ ] Test a message that requires more packets than the sliding window holds.
+- [x] Test a message that requires more packets than the sliding window holds.
 
 ## Reliable Retransmission Default
 

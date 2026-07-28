@@ -136,6 +136,51 @@ async fn srspp_one_way_delivery() {
 }
 
 #[tokio::test]
+async fn message_larger_than_the_sender_window_is_delivered() {
+    const WIN: usize = 2;
+    const MTU: usize = 64;
+    const BUF: usize = 128;
+
+    let (link_a, link_b) = MockLink::pair();
+    let pool_a = HeapBufferPool::new(BUF + 2 * MTU + 1024);
+    let mut sender: SrsppSender<_, _, _, WIN, MTU> = SrsppSender::new(
+        sender_config(SAT_A),
+        link_a,
+        FixedRto::new(RTO_MS),
+        TICKS_PER_SEC,
+        &pool_a,
+        BUF,
+    )
+    .unwrap();
+    let mut receiver: SrsppReceiver<_, ReceiverMachine<WIN, BUF, SRSPP_REASM>, MTU> =
+        SrsppReceiver::new(receiver_config(SAT_B), SAT_A, link_b, TICKS_PER_SEC);
+    let message = vec![0xA5; 250];
+
+    let transfer = async {
+        let send = async {
+            sender.send(SAT_B, message.as_slice()).await.unwrap();
+            sender.flush().await.unwrap();
+        };
+        let recv = async {
+            let mut buf = [0u8; SRSPP_REASM];
+            let len = receiver
+                .recv(&mut buf)
+                .await
+                .unwrap()
+                .expect("unexpected EOS");
+            buf[..len].to_vec()
+        };
+
+        tokio::join!(send, recv).1
+    };
+
+    let received = tokio::time::timeout(Duration::from_secs(2), transfer)
+        .await
+        .expect("incremental segmentation timed out");
+    assert_eq!(received, message);
+}
+
+#[tokio::test]
 async fn finite_retransmission_limit_is_returned_to_the_sender() {
     let (link_a, _link_b) = MockLink::pair();
     let pool_a = pool();

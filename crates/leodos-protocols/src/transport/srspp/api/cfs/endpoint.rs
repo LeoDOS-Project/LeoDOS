@@ -33,6 +33,7 @@ use crate::buffer_pool::BufferPool;
 use crate::network::NetworkRead;
 use crate::network::NetworkWrite;
 use crate::network::isl::address::Address;
+use crate::network::spp::SequenceFlag;
 use crate::transport::srspp::api::cfs::TimerSet;
 use crate::transport::srspp::api::cfs::TransportError;
 use crate::transport::srspp::dtn::AlwaysReachable;
@@ -45,6 +46,7 @@ use crate::transport::srspp::machine::receiver::ReceiverError;
 use crate::transport::srspp::machine::receiver::ReceiverMachine;
 use crate::transport::srspp::machine::sender::SenderActions;
 use crate::transport::srspp::machine::sender::SenderConfig;
+use crate::transport::srspp::machine::sender::SenderError;
 use crate::transport::srspp::machine::sender::SenderEvent;
 use crate::transport::srspp::machine::sender::SenderMachine;
 use crate::transport::srspp::packet::SrsppAckPacket;
@@ -653,24 +655,60 @@ impl<
             return Ok(());
         }
 
-        poll_fn(|_cx| {
-            self.state.with(|s| {
-                if let Some(ref e) = s.error {
-                    return Poll::Ready(Err(e.clone()));
-                }
-                if s.machine.available_bytes() >= data.len() && s.machine.available_window() > 0 {
-                    Poll::Ready(Ok(()))
-                } else {
-                    Poll::Pending
-                }
-            })
-        })
-        .await?;
+        let segment_capacity = self.state.with(|s| s.machine.segment_capacity());
+        if segment_capacity == 0 && !data.is_empty() {
+            return Err(SenderError::BufferFull.into());
+        }
 
-        self.state.with_mut(|s| {
-            s.machine
-                .handle(SenderEvent::SendRequest { target, data }, &mut s.actions)
-        })?;
+        let segmented = data.len() > segment_capacity;
+        let mut offset = 0;
+        loop {
+            let segment_len = if data.is_empty() {
+                0
+            } else {
+                (data.len() - offset).min(segment_capacity)
+            };
+            let end = offset + segment_len == data.len();
+            let sequence_flag = match (segmented, offset == 0, end) {
+                (false, _, _) => SequenceFlag::Unsegmented,
+                (true, true, _) => SequenceFlag::First,
+                (true, false, true) => SequenceFlag::Last,
+                (true, false, false) => SequenceFlag::Continuation,
+            };
+
+            poll_fn(|_cx| {
+                self.state.with(|s| {
+                    if let Some(ref e) = s.error {
+                        return Poll::Ready(Err(e.clone()));
+                    }
+                    if s.machine.available_bytes() >= segment_len
+                        && s.machine.available_window() > 0
+                    {
+                        Poll::Ready(Ok(()))
+                    } else {
+                        Poll::Pending
+                    }
+                })
+            })
+            .await?;
+
+            self.state.with_mut(|s| {
+                s.machine.handle(
+                    SenderEvent::SendSegment {
+                        target,
+                        data: &data[offset..offset + segment_len],
+                        sequence_flag,
+                    },
+                    &mut s.actions,
+                )
+            })?;
+
+            if end {
+                break;
+            }
+            offset += segment_len;
+        }
+
         Ok(())
     }
 

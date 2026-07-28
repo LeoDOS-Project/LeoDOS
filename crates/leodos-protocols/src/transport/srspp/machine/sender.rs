@@ -23,6 +23,16 @@ pub enum SenderEvent<'a> {
         data: &'a [u8],
     },
 
+    /// Queue one segment of a message.
+    SendSegment {
+        /// Destination address.
+        target: Address,
+        /// Bytes carried by this segment.
+        data: &'a [u8],
+        /// Position of this segment within its message.
+        sequence_flag: SequenceFlag,
+    },
+
     /// An ACK packet was received from the remote.
     AckReceived {
         /// Highest contiguously acknowledged sequence number.
@@ -315,7 +325,23 @@ impl<'pool, P: BufferPool + 'pool, const WIN: usize, const MTU: usize>
 
     /// Available space in the send buffer (bytes).
     pub fn available_bytes(&self) -> usize {
-        self.data.len() - self.write_pos
+        let used = self
+            .meta
+            .iter()
+            .filter(|meta| meta.state != SlotState::Empty)
+            .map(|meta| meta.len)
+            .sum::<usize>();
+        self.data.len() - used
+    }
+
+    /// Total number of bytes in the send buffer.
+    pub fn buffer_capacity(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Largest segment that fits in both one packet and the send buffer.
+    pub fn segment_capacity(&self) -> usize {
+        self.max_payload_per_packet().min(self.buffer_capacity())
     }
 
     /// Available slots in send window.
@@ -365,6 +391,19 @@ impl<'pool, P: BufferPool + 'pool, const WIN: usize, const MTU: usize>
             SenderEvent::SendRequest { target, data } => {
                 self.handle_send_request(target, data, actions)?;
             }
+            SenderEvent::SendSegment {
+                target,
+                data,
+                sequence_flag,
+            } => {
+                self.queue_packet(
+                    target,
+                    data,
+                    sequence_flag,
+                    sequence_flag != SequenceFlag::Unsegmented,
+                    actions,
+                )?;
+            }
             SenderEvent::AckReceived {
                 cumulative_ack,
                 selective_bitmap,
@@ -389,6 +428,21 @@ impl<'pool, P: BufferPool + 'pool, const WIN: usize, const MTU: usize>
         actions: &mut SenderActions,
     ) -> Result<(), SenderError> {
         let max_payload = self.max_payload_per_packet();
+        if max_payload == 0 && !data.is_empty() {
+            return Err(SenderError::BufferFull);
+        }
+
+        let packet_count = if data.is_empty() {
+            1
+        } else {
+            data.len().div_ceil(max_payload)
+        };
+        if packet_count > self.available_window() {
+            return Err(SenderError::WindowFull);
+        }
+        if data.len() > self.available_bytes() {
+            return Err(SenderError::BufferFull);
+        }
 
         if data.len() <= max_payload {
             self.queue_packet(target, data, SequenceFlag::Unsegmented, false, actions)?;
@@ -439,9 +493,9 @@ impl<'pool, P: BufferPool + 'pool, const WIN: usize, const MTU: usize>
             .position(|m| m.state == SlotState::Empty)
             .ok_or(SenderError::WindowFull)?;
 
-        if payload.len() > self.available_bytes() {
+        if self.write_pos + payload.len() > self.data.len() {
             self.compact();
-            if payload.len() > self.available_bytes() {
+            if self.write_pos + payload.len() > self.data.len() {
                 return Err(SenderError::BufferFull);
             }
         }
@@ -945,6 +999,27 @@ mod tests {
             .filter(|a| matches!(a, SenderAction::Transmit { .. }))
             .count();
         assert_eq!(transmit_count, expected);
+    }
+
+    #[test]
+    fn whole_message_is_not_partially_queued_when_the_window_is_too_small() {
+        let pool = HeapBufferPool::new(4096 + 64);
+        let mut sender: SenderMachine<'_, HeapBufferPool, 2, 64> =
+            SenderMachine::new(make_config(), &pool, 4096).unwrap();
+        let mut actions = SenderActions::new();
+        let data = [0u8; 150];
+
+        let result = sender.handle(
+            SenderEvent::SendRequest {
+                target: target(),
+                data: &data,
+            },
+            &mut actions,
+        );
+
+        assert_eq!(result, Err(SenderError::WindowFull));
+        assert!(sender.is_idle());
+        assert!(actions.is_empty());
     }
 
     #[test]

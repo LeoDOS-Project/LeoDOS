@@ -3,10 +3,12 @@ use zerocopy::{Immutable, IntoBytes};
 use crate::buffer_pool::BufferPool;
 use crate::network::isl::address::Address;
 use crate::network::spp::SequenceCount;
+use crate::network::spp::SequenceFlag;
 use crate::network::{NetworkRead, NetworkWrite};
 use crate::transport::srspp::machine::sender::SenderAction;
 use crate::transport::srspp::machine::sender::SenderActions;
 use crate::transport::srspp::machine::sender::SenderConfig;
+use crate::transport::srspp::machine::sender::SenderError;
 use crate::transport::srspp::machine::sender::SenderEvent;
 use crate::transport::srspp::machine::sender::SenderMachine;
 use crate::transport::srspp::packet::SrsppAckPacket;
@@ -113,10 +115,48 @@ impl<
         data: &(impl IntoBytes + Immutable + ?Sized),
     ) -> Result<(), SrsppError> {
         let data = data.as_bytes();
-        self.machine
-            .handle(SenderEvent::SendRequest { target, data }, &mut self.actions)?;
+        let segment_capacity = self.machine.segment_capacity();
+        if segment_capacity == 0 && !data.is_empty() {
+            return Err(SenderError::BufferFull.into());
+        }
 
-        self.process_actions().await?;
+        let segmented = data.len() > segment_capacity;
+        let mut offset = 0;
+        loop {
+            let segment_len = if data.is_empty() {
+                0
+            } else {
+                (data.len() - offset).min(segment_capacity)
+            };
+            let end = offset + segment_len == data.len();
+            let sequence_flag = match (segmented, offset == 0, end) {
+                (false, _, _) => SequenceFlag::Unsegmented,
+                (true, true, _) => SequenceFlag::First,
+                (true, false, true) => SequenceFlag::Last,
+                (true, false, false) => SequenceFlag::Continuation,
+            };
+
+            loop {
+                match self.machine.handle(
+                    SenderEvent::SendSegment {
+                        target,
+                        data: &data[offset..offset + segment_len],
+                        sequence_flag,
+                    },
+                    &mut self.actions,
+                ) {
+                    Ok(()) => break,
+                    Err(SenderError::BufferFull | SenderError::WindowFull) => self.poll().await?,
+                }
+            }
+
+            self.process_actions().await?;
+            if end {
+                break;
+            }
+            offset += segment_len;
+        }
+
         Ok(())
     }
 
