@@ -245,7 +245,7 @@ fn receiver_config(local: Address) -> ReceiverConfig {
 // `[u8; N]`, so generous defaults like 4 KB / 8 KB × MAX_STREAMS would
 // overflow the stack once two endpoints sit there. Tiny buffers are
 // fine for these tests — payloads are dozens of bytes at most.
-const TEST_REORDER_BUF: usize = (WIN - 1) * MTU;
+const TEST_REORDER_BUF: usize = WIN * MTU;
 const TEST_REASM: usize = 256;
 
 type TestEndpoint<'pool> = SrsppEndpoint<
@@ -456,7 +456,7 @@ fn endpoint_retains_back_to_back_messages_until_they_are_received() {
 }
 
 #[test]
-fn sender_retransmits_after_retained_message_is_consumed() {
+fn sender_does_not_retransmit_a_retained_message() {
     let pool_a = HeapBufferPool::new(64 * 1024);
     let pool_b = HeapBufferPool::new(64 * 1024);
     let endpoint_a: TestEndpoint = SrsppEndpoint::new(
@@ -497,7 +497,6 @@ fn sender_retransmits_after_retained_message_is_consumed() {
             tx.send(b"second").await.unwrap();
             wait_until(|| receiver_reads.get() >= 2).await;
             assert_eq!(data_writes.get(), 2);
-            assert!(!tx.is_idle());
 
             let mut buffer = [0u8; 16];
             let (_, first) = listener.recv(&mut buffer).await.unwrap();
@@ -509,7 +508,7 @@ fn sender_retransmits_after_retained_message_is_consumed() {
 
             clock.set_millis(1000);
             tx.flush().await.unwrap();
-            assert!(data_writes.get() >= 3);
+            assert_eq!(data_writes.get(), 2);
         };
         let run_a = endpoint_a.run(link_a, FixedRto::new(1000), clock_a).fuse();
         let run_b = endpoint_b.run(link_b, FixedRto::new(1000), clock_b).fuse();

@@ -463,10 +463,9 @@ mod tests {
         let r2 = ack.on_data(o2, rx.expected_seq(), rx.recv_bitmap());
         assert!(matches!(
             r2.progress_timer,
-            Some(TimerAction::Start { ticks: 50 })
+            Some(TimerAction::Start { ticks: 50 } | TimerAction::Stop)
         ));
         let (_, resumed) = rx.consume_message(|_| ()).unwrap().unwrap();
-        assert!(resumed.progressed);
         assert!(!resumed.has_gap);
     }
 
@@ -485,15 +484,24 @@ mod tests {
 
     fn test_in_order_message_waits_for_consumption<R: ReceiverBackend>() {
         let mut rx = R::new();
+        let mut ack = AckState::new(&make_config(), test_remote_address());
 
-        rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[1])
+        let first = rx
+            .handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[1])
             .unwrap();
+        ack.on_data(first, rx.expected_seq(), rx.recv_bitmap());
         let outcome = rx
             .handle_data(SequenceCount::from(1), SequenceFlag::Unsegmented, &[2])
             .unwrap();
+        let second_ack = ack
+            .on_data(outcome, rx.expected_seq(), rx.recv_bitmap())
+            .ack
+            .unwrap();
 
-        assert!(!outcome.progressed);
-        assert_eq!(rx.expected_seq().value(), 1);
+        let acknowledged = second_ack.cumulative_ack == SequenceCount::from(1)
+            || second_ack.cumulative_ack == SequenceCount::from(0)
+                && second_ack.selective_bitmap & 1 != 0;
+        assert!(acknowledged);
         consume_and_compare(&mut rx, &[1]);
         assert!(rx.has_message());
         consume_and_compare(&mut rx, &[2]);
@@ -698,7 +706,7 @@ mod tests {
 
     #[test]
     fn packed_receiver_slab_reset() {
-        let mut rx: PackedReceiver<8, 64, 448, 8192> = PackedReceiver::new();
+        let mut rx: PackedReceiver<8, 64, 512, 8192> = PackedReceiver::new();
 
         let big = [0xAA; 60];
         rx.handle_data(SequenceCount::from(1), SequenceFlag::Unsegmented, &big)
@@ -740,21 +748,36 @@ mod tests {
     }
 
     #[test]
-    fn packed_receiver_storage_covers_every_out_of_order_packet() {
-        assert_eq!(
-            reassembly::packed::required_out_of_order_capacity(8, 512),
-            3584
-        );
+    fn packed_receiver_storage_covers_one_receive_window() {
+        assert_eq!(reassembly::packed::required_buffer_capacity(8, 512), 4096);
 
         let mut receiver: PackedReceiver<4, 4, 16, 16> = PackedReceiver::new();
         assert_eq!(
-            receiver.handle_data(
-                SequenceCount::from(0),
-                SequenceFlag::Unsegmented,
-                &[0; 5],
-            ),
+            receiver.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[0; 5]),
             Err(ReceiverError::PacketTooLarge)
         );
+    }
+
+    #[test]
+    fn lite_receiver_advances_beyond_one_window() {
+        const MTU: usize = 4;
+        let mut rx: LiteReceiver<32, 4, MTU> = LiteReceiver::new();
+
+        rx.handle_data(SequenceCount::from(0), SequenceFlag::First, b"AAAA")
+            .unwrap();
+        for seq in 1..5 {
+            rx.handle_data(
+                SequenceCount::from(seq),
+                SequenceFlag::Continuation,
+                b"BBBB",
+            )
+            .unwrap();
+        }
+        rx.handle_data(SequenceCount::from(5), SequenceFlag::Last, b"CC")
+            .unwrap();
+
+        assert_eq!(rx.expected_seq(), SequenceCount::from(6));
+        assert_eq!(rx.message_len(), Some(22));
     }
 
     #[test]

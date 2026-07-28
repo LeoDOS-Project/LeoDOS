@@ -1,6 +1,7 @@
 use crate::network::spp::SequenceCount;
 use crate::network::spp::SequenceFlag;
 
+use super::super::super::assert_valid_window_size;
 use super::super::DataOutcome;
 use super::super::GapOutcome;
 use super::super::ReceiverBackend;
@@ -8,7 +9,6 @@ use super::super::ReceiverError;
 use super::super::base::ReceiverBase;
 use super::super::utils::Bitset;
 use super::super::utils::SlotMap;
-use super::super::super::assert_valid_window_size;
 
 /// Fastest backend — O(1) insert and O(1) delivery.
 ///
@@ -51,6 +51,12 @@ impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
 {
     fn new() -> Self {
         const { assert_valid_window_size::<WIN>() };
+        const {
+            assert!(
+                TOTAL >= WIN.saturating_mul(MTU),
+                "FastReceiver storage must hold one receive window"
+            )
+        };
         Self {
             base: ReceiverBase::new(),
             occupied: Bitset::new(),
@@ -69,6 +75,9 @@ impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
         flags: SequenceFlag,
         payload: &[u8],
     ) -> Result<DataOutcome, ReceiverError> {
+        if payload.len() > MTU {
+            return Err(ReceiverError::PacketTooLarge);
+        }
         let distance = self.base.distance(seq);
         let seq_before = self.base.expected_seq_raw();
 
@@ -79,11 +88,12 @@ impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
                 self.deliver_buffered()?;
             } else {
                 self.store_ooo(seq.value(), flags, payload);
+                self.base.record_buffered(distance);
             }
         } else if distance < Self::MAX_AHEAD {
-            if !self.base.is_ooo_duplicate(distance) {
+            if !self.base.is_buffered(distance) {
                 self.store_ooo(seq.value(), flags, payload);
-                self.base.record_ooo(distance);
+                self.base.record_buffered(distance);
             }
         }
 

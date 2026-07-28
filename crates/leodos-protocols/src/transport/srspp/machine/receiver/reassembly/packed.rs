@@ -1,6 +1,7 @@
 use crate::network::spp::SequenceCount;
 use crate::network::spp::SequenceFlag;
 
+use super::super::super::assert_valid_window_size;
 use super::super::DataOutcome;
 use super::super::GapOutcome;
 use super::super::ReceiverBackend;
@@ -8,7 +9,6 @@ use super::super::ReceiverError;
 use super::super::base::ReceiverBase;
 use super::super::utils::Bitset;
 use super::super::utils::BumpSlab;
-use super::super::super::assert_valid_window_size;
 
 /// Metadata for a single buffered out-of-order segment.
 #[derive(Clone, Copy, Default)]
@@ -60,15 +60,15 @@ pub struct PackedReceiver<
     complete_message_len: Option<usize>,
 }
 
-impl<const WIN: usize, const MAX_PAYLOAD: usize, const BUF: usize, const REASM: usize> ReceiverBackend
-    for PackedReceiver<WIN, MAX_PAYLOAD, BUF, REASM>
+impl<const WIN: usize, const MAX_PAYLOAD: usize, const BUF: usize, const REASM: usize>
+    ReceiverBackend for PackedReceiver<WIN, MAX_PAYLOAD, BUF, REASM>
 {
     fn new() -> Self {
         const { assert_valid_window_size::<WIN>() };
         const {
             assert!(
-                BUF >= required_out_of_order_capacity(WIN, MAX_PAYLOAD),
-                "PackedReceiver storage must hold WIN - 1 maximum-size payloads"
+                BUF >= required_buffer_capacity(WIN, MAX_PAYLOAD),
+                "PackedReceiver storage must hold one receive window"
             )
         };
         Self {
@@ -101,12 +101,13 @@ impl<const WIN: usize, const MAX_PAYLOAD: usize, const BUF: usize, const REASM: 
                 self.base.advance();
                 self.deliver_buffered()?;
             } else {
-                let _ = self.store_ooo(seq.value(), flags, payload);
+                self.store_ooo(seq.value(), flags, payload)?;
+                self.base.record_buffered(distance);
             }
         } else if distance < Self::MAX_AHEAD {
-            if !self.base.is_ooo_duplicate(distance) {
+            if !self.base.is_buffered(distance) {
                 self.store_ooo(seq.value(), flags, payload)?;
-                self.base.record_ooo(distance);
+                self.base.record_buffered(distance);
             }
         }
 
@@ -267,12 +268,7 @@ impl<const WIN: usize, const MAX_PAYLOAD: usize, const BUF: usize, const REASM: 
     }
 }
 
-/// Minimum storage needed to retain every packet that may arrive after a gap.
-pub const fn required_out_of_order_capacity(
-    window_size: usize,
-    maximum_packet_payload: usize,
-) -> usize {
-    window_size
-        .saturating_sub(1)
-        .saturating_mul(maximum_packet_payload)
+/// Minimum storage needed to retain one receive window.
+pub const fn required_buffer_capacity(window_size: usize, maximum_packet_payload: usize) -> usize {
+    window_size.saturating_mul(maximum_packet_payload)
 }

@@ -2,13 +2,13 @@ use crate::network::spp::SequenceCount;
 use crate::network::spp::SequenceFlag;
 use heapless::Vec;
 
+use super::super::super::assert_valid_window_size;
 use super::super::DataOutcome;
 use super::super::GapOutcome;
 use super::super::ReceiverBackend;
 use super::super::ReceiverError;
 use super::super::base::ReceiverBase;
 use super::super::utils::GapTracker;
-use super::super::super::assert_valid_window_size;
 
 /// Half-memory backend — reorder and reassembly share one buffer.
 ///
@@ -76,17 +76,18 @@ impl<const REASM: usize, const WIN: usize, const MTU: usize> ReceiverBackend
         let distance = self.base.distance(seq);
         let seq_before = self.base.expected_seq_raw();
 
-        let max_dist = Self::MAX_SEGS as u16;
-        if distance == 0 || distance < max_dist && !self.base.is_ooo_duplicate(distance) {
-            if distance > 0 {
-                self.base.record_ooo(distance);
+        if distance < WIN as u16 && !self.base.is_buffered(distance) {
+            if self.place_segment(seq, flags, payload)? {
+                self.base.record_buffered(distance);
+                while self.base.is_buffered(0) {
+                    self.base.advance();
+                }
+                self.try_deliver()?;
             }
-            self.place_segment(seq, flags, payload)?;
-            self.try_deliver()?;
         }
 
         let progressed = self.base.expected_seq_raw() != seq_before;
-        let has_gap = self.gaps.has_gaps() || !self.message_ends.is_empty();
+        let has_gap = self.gaps.has_gaps();
         Ok(DataOutcome {
             progressed,
             has_gap,
@@ -116,11 +117,14 @@ impl<const REASM: usize, const WIN: usize, const MTU: usize> ReceiverBackend
         }
 
         self.base.advance();
+        while self.base.is_buffered(0) {
+            self.base.advance();
+        }
         self.base_seq = self.base_seq.wrapping_add(1) & SequenceCount::MAX as u16;
 
         self.try_deliver()?;
 
-        let has_gap = self.gaps.has_gaps() || !self.message_ends.is_empty();
+        let has_gap = self.gaps.has_gaps();
         Ok(GapOutcome { has_gap })
     }
 
@@ -151,7 +155,7 @@ impl<const REASM: usize, const WIN: usize, const MTU: usize> ReceiverBackend
             result,
             DataOutcome {
                 progressed: self.base.expected_seq_raw() != seq_before,
-                has_gap: self.gaps.has_gaps() || !self.message_ends.is_empty(),
+                has_gap: self.gaps.has_gaps(),
             },
         )))
     }
@@ -199,15 +203,23 @@ impl<const REASM: usize, const WIN: usize, const MTU: usize> LiteReceiver<REASM,
         seq: SequenceCount,
         flags: SequenceFlag,
         payload: &[u8],
-    ) -> Result<(), ReceiverError> {
+    ) -> Result<bool, ReceiverError> {
+        if payload.len() > MTU {
+            return Err(ReceiverError::PacketTooLarge);
+        }
         let d = self.seg_distance(seq) as usize;
         if d >= Self::MAX_SEGS {
-            return Ok(());
+            return Ok(false);
         }
         let start = d * MTU;
         let end = start + payload.len();
         if end > REASM {
             return Err(ReceiverError::MessageTooLarge);
+        }
+        if matches!(flags, SequenceFlag::Last | SequenceFlag::Unsegmented)
+            && self.message_ends.is_full()
+        {
+            return Err(ReceiverError::BufferFull);
         }
         self.message_buf[start..end].copy_from_slice(payload);
 
@@ -224,12 +236,14 @@ impl<const REASM: usize, const WIN: usize, const MTU: usize> LiteReceiver<REASM,
                     .iter()
                     .position(|&e| e > end)
                     .unwrap_or(self.message_ends.len());
-                let _ = self.message_ends.insert(pos, end);
+                self.message_ends
+                    .insert(pos, end)
+                    .map_err(|_| ReceiverError::BufferFull)?;
             }
             SequenceFlag::Continuation => {}
         }
 
-        Ok(())
+        Ok(true)
     }
 
     /// Deliver complete messages whose gaps have all been filled.
@@ -254,9 +268,6 @@ impl<const REASM: usize, const WIN: usize, const MTU: usize> LiteReceiver<REASM,
         self.reassembly_in_progress = false;
 
         let segs = ((msg_end + MTU - 1) / MTU).max(1);
-        for _ in 0..segs {
-            self.base.advance();
-        }
         self.pending_shift = segs * MTU;
         self.pending_segs = segs as u16;
         Ok(())

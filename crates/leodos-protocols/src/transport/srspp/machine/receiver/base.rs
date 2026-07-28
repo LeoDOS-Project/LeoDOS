@@ -37,16 +37,14 @@ impl ReceiverBase {
         seq.value().wrapping_sub(self.expected_seq) & SequenceCount::MAX
     }
 
-    /// Check if an out-of-order packet at `distance` is a duplicate.
-    pub fn is_ooo_duplicate(&self, distance: u16) -> bool {
-        debug_assert!(distance > 0);
+    /// Check if a packet at `distance` has already been retained.
+    pub fn is_buffered(&self, distance: u16) -> bool {
         1u16.checked_shl(u32::from(distance))
             .is_some_and(|mask| self.recv_bitmap & mask != 0)
     }
 
-    /// Record receipt of an out-of-order packet in the bitmap.
-    pub fn record_ooo(&mut self, distance: u16) {
-        debug_assert!(distance > 0);
+    /// Record a retained packet in the selective ACK bitmap.
+    pub fn record_buffered(&mut self, distance: u16) {
         if let Some(mask) = 1u16.checked_shl(u32::from(distance)) {
             self.recv_bitmap |= mask;
         }
