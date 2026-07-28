@@ -196,6 +196,10 @@ continues from the retained packets.
 - [x] Retain a completed message until the receiving application consumes it.
 - [x] Apply backpressure when no storage is available for later packets instead
   of acknowledging data that cannot be retained.
+- [x] Reserve enough temporary storage for one receive window while a completed
+  message waits to be consumed.
+- [x] Acknowledge a retained packet without waiting for the earlier message to
+  be consumed.
 - [x] Test two messages arriving before the first is consumed, including both
   unsegmented and segmented messages.
 
@@ -279,7 +283,7 @@ router app, transfer-frame processing, and SDLS.
 
 - [x] Include every protocol and cFS path used by the intended SpaceCoMP
   communication stack.
-- [ ] Regenerate the report after the implementation-alignment work is complete.
+- [x] Regenerate the report after the implementation-alignment work is complete.
 
 ## End-to-End Demo
 

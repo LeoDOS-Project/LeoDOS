@@ -1273,10 +1273,13 @@ requires more data movement.
 \end{itemize}
 
 SRSPP acknowledges a packet only after the reassembler has stored its payload.
-A receive window of \(W\) packets permits at most \(W - 1\) packets to arrive
-after a missing packet. If each packet contains at most \(P\) payload bytes,
-storage for out-of-order payloads must therefore hold at least \((W - 1)P\)
-bytes. This guarantees that every acknowledged payload remains available for
+While a completed message waits to be consumed, another \(W\) packets may
+arrive from a receive window of size \(W\). If each packet contains at most
+\(P\) payload bytes, the Fast and Packed Reassemblers therefore reserve at
+least \(WP\) bytes of temporary storage. The Lite Reassembler uses the
+remaining space in its shared buffer and leaves a packet unacknowledged when
+that packet does not fit. Ordinary reordering places at most \(W - 1\) packets
+behind a missing packet. Every acknowledged payload remains available for
 reassembly.
 
 \subsubsection{Connection Completion}
@@ -1330,7 +1333,7 @@ Receiver & APID & Mission-defined & Space Packet APID accepted by the receiver. 
 Receiver & Function code & 0 & Function code in outgoing acknowledgment packet secondary headers. \\
 Receiver & Reassembler & Packed & Mechanism used to store and reassemble out-of-order packets. \\
 Receiver & Reassembly capacity & 8192 bytes & Maximum size of one reassembled message. \\
-Receiver & Out-of-order storage & 4096 bytes & Temporary storage for packets received before a gap. \\
+Receiver & Temporary storage & 4096 bytes & Storage for packets that cannot yet be appended to a message. \\
 Receiver & Immediate acknowledgments & Enabled & Whether the receiver sends an acknowledgment as soon as it receives a packet. \\
 Receiver & Acknowledgment delay & 100 ms & Time to wait before sending a delayed acknowledgment. \\
 Receiver & Progress timeout & Disabled & Optional time to wait before skipping a missing packet. \\
@@ -1349,7 +1352,7 @@ unavailable for an extended period.
 
 The selected reassembler determines how out-of-order packets are stored, as
 described above. Reassembly capacity limits the size of a completed message,
-regardless of how many Space Packets carry it. Out-of-order storage must satisfy
+regardless of how many Space Packets carry it. Temporary storage must satisfy
 the bound derived in the Reassembly subsection. Immediate acknowledgments are
 enabled by default. When they are disabled, the acknowledgment delay determines
 how long the receiver waits so that one acknowledgment can cover several
@@ -1887,22 +1890,23 @@ Line coverage is the percentage of source lines executed at least once.
 Function coverage is the percentage of functions called at least once. Branch
 coverage is the percentage of conditional branches taken.
 
-The latest measured report is for commit \githubcommit{9597461}:
+The latest measured report is for commit \githubcommit{d8b98bd9}:
 
 \Needspace{8\baselineskip}
 \begingroup
 \footnotesize
 \renewcommand{\arraystretch}{0.95}
 \begin{longtable}{M{0.30\textwidth} M{0.19\textwidth} M{0.19\textwidth} M{0.19\textwidth}}
-\caption{Coverage for SpaceCoMP code and selected LeoDOS protocol/cFS code.}\\
+\caption{Coverage for SpaceCoMP code and selected LeoDOS code.}\\
 \toprule
 \textbf{Files counted} & \textbf{Line}\newline covered / total & \textbf{Function}\newline covered / total & \textbf{Branch}\newline covered / total \\
 \midrule
 \endhead
-\code{leodos-spacecomp} & \mbox{63.03\% (1144/1815)} & \mbox{75.71\% (159/210)} & \mbox{71.79\% (56/78)} \\
-Selected \code{leodos-protocols} & \mbox{85.48\% (3584/4193)} & \mbox{82.27\% (450/547)} & \mbox{64.48\% (285/442)} \\
-Selected \code{leodos-libcfs} & \mbox{3.52\% (38/1081)} & \mbox{5.99\% (10/167)} & \mbox{0.00\% (0/26)} \\
-Total & \mbox{67.23\% (4766/7089)} & \mbox{66.99\% (619/924)} & \mbox{62.45\% (341/546)} \\
+\code{leodos-spacecomp} & \mbox{64.93\% (2048/3154)} & \mbox{74.45\% (239/321)} & \mbox{70.83\% (136/192)} \\
+Selected \code{leodos-protocols} & \mbox{81.71\% (5817/7119)} & \mbox{81.10\% (691/852)} & \mbox{63.41\% (435/686)} \\
+Selected \code{leodos-libcfs} & \mbox{2.95\% (70/2376)} & \mbox{3.53\% (13/368)} & \mbox{3.08\% (4/130)} \\
+Router app & \mbox{0.00\% (0/205)} & \mbox{0.00\% (0/17)} & \mbox{0.00\% (0/28)} \\
+Total & \mbox{61.73\% (7935/12854)} & \mbox{60.53\% (943/1558)} & \mbox{55.50\% (575/1036)} \\
 \bottomrule
 \end{longtable}
 \endgroup
