@@ -126,7 +126,7 @@ unacknowledged and SRSPP retransmits them.
   reports end-of-stream, once all queued messages have been delivered.
 - [x] Add a receive operation that does not remove an SRSPP message until its
   receiving channel has accepted it.
-- [ ] Test local waiting, remote retransmission, and router buffer overflow.
+- [x] Test local waiting, remote retransmission, and router buffer overflow.
 
 ## Connection Identity
 

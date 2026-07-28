@@ -117,6 +117,7 @@ struct MockLink {
     send_queue: Rc<RefCell<VecDeque<Vec<u8>>>>,
     recv_queue: Rc<RefCell<VecDeque<Vec<u8>>>>,
     reads: Rc<Cell<usize>>,
+    writes: Rc<Cell<usize>>,
 }
 
 impl MockLink {
@@ -127,11 +128,13 @@ impl MockLink {
             send_queue: a_to_b.clone(),
             recv_queue: b_to_a.clone(),
             reads: Rc::new(Cell::new(0)),
+            writes: Rc::new(Cell::new(0)),
         };
         let b = MockLink {
             send_queue: b_to_a,
             recv_queue: a_to_b,
             reads: Rc::new(Cell::new(0)),
+            writes: Rc::new(Cell::new(0)),
         };
         (a, b)
     }
@@ -144,6 +147,7 @@ struct MockLinkError;
 impl NetworkWrite for MockLink {
     type Error = MockLinkError;
     async fn write(&mut self, packet: &[u8]) -> Result<(), Self::Error> {
+        self.writes.set(self.writes.get() + 1);
         self.send_queue.borrow_mut().push_back(packet.to_vec());
         Ok(())
     }
@@ -442,6 +446,73 @@ fn endpoint_retains_back_to_back_messages_until_they_are_received() {
         let run_b = endpoint_b
             .run(link_b, FixedRto::new(1000), MockClock)
             .fuse();
+        pin_mut!(test, run_a, run_b);
+        select_biased! {
+            () = test.fuse() => {},
+            r = run_a => panic!("endpoint_a.run exited: {:?}", r),
+            r = run_b => panic!("endpoint_b.run exited: {:?}", r),
+        }
+    });
+}
+
+#[test]
+fn sender_retransmits_after_retained_message_is_consumed() {
+    let pool_a = HeapBufferPool::new(64 * 1024);
+    let pool_b = HeapBufferPool::new(64 * 1024);
+    let endpoint_a: TestEndpoint = SrsppEndpoint::new(
+        &pool_a,
+        SRSPP_BUF,
+        sender_config(addr_a()),
+        receiver_config(addr_a()),
+        100,
+        NoStore,
+        AlwaysReachable,
+    )
+    .unwrap();
+    let endpoint_b: TestEndpoint = SrsppEndpoint::new(
+        &pool_b,
+        SRSPP_BUF,
+        sender_config(addr_b()),
+        receiver_config(addr_b()),
+        100,
+        NoStore,
+        AlwaysReachable,
+    )
+    .unwrap();
+
+    let (link_a, link_b) = MockLink::pair();
+    let data_writes = link_a.writes.clone();
+    let receiver_reads = link_b.reads.clone();
+    let clock = AdjustableClock::new();
+    let clock_a = clock.clone();
+    let clock_b = clock.clone();
+    let mut tx = endpoint_a.sender(addr_b()).unwrap();
+    let mut listener = endpoint_b.listener().unwrap();
+
+    block_on(async {
+        let test = async {
+            tx.send(b"first").await.unwrap();
+            tx.flush().await.unwrap();
+
+            tx.send(b"second").await.unwrap();
+            wait_until(|| receiver_reads.get() >= 2).await;
+            assert_eq!(data_writes.get(), 2);
+            assert!(!tx.is_idle());
+
+            let mut buffer = [0u8; 16];
+            let (_, first) = listener.recv(&mut buffer).await.unwrap();
+            assert_eq!(first, RecvKind::Data(5));
+            assert_eq!(&buffer[..5], b"first");
+            let (_, second) = listener.recv(&mut buffer).await.unwrap();
+            assert_eq!(second, RecvKind::Data(6));
+            assert_eq!(&buffer[..6], b"second");
+
+            clock.set_millis(1000);
+            tx.flush().await.unwrap();
+            assert!(data_writes.get() >= 3);
+        };
+        let run_a = endpoint_a.run(link_a, FixedRto::new(1000), clock_a).fuse();
+        let run_b = endpoint_b.run(link_b, FixedRto::new(1000), clock_b).fuse();
         pin_mut!(test, run_a, run_b);
         select_biased! {
             () = test.fuse() => {},
