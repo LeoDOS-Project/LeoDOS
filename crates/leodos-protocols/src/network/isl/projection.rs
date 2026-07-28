@@ -147,30 +147,49 @@ impl Projection {
     /// bounding box of all satellites whose nadir falls within
     /// the geographic region.
     pub fn geo_to_grid_aoi(&self, geo_aoi: &GeoAoi) -> Option<Aoi> {
-        let mut min_y = u8::MAX;
-        let mut max_y = u8::MIN;
-        let mut min_x = u8::MAX;
-        let mut max_x = u8::MIN;
-        let mut found = false;
+        let mut occupied_orbits = [false; 256];
+        let mut occupied_satellites = [false; 256];
 
         for x in 0..self.shell.torus.num_sats {
             for y in 0..self.shell.torus.num_orbs {
                 let point = Point::new(y, x);
                 if geo_aoi.contains(self.nadir(point)) {
-                    min_y = min_y.min(y);
-                    max_y = max_y.max(y);
-                    min_x = min_x.min(x);
-                    max_x = max_x.max(x);
-                    found = true;
+                    occupied_orbits[y as usize] = true;
+                    occupied_satellites[x as usize] = true;
                 }
             }
         }
 
-        if !found {
-            return None;
-        }
-        Some(Aoi::new(Point::new(min_y, min_x), Point::new(max_y, max_x)))
+        let (start_orbit, end_orbit) =
+            circular_bounds(&occupied_orbits, self.shell.torus.num_orbs)?;
+        let (start_satellite, end_satellite) =
+            circular_bounds(&occupied_satellites, self.shell.torus.num_sats)?;
+        Some(Aoi::new(
+            Point::new(start_orbit, start_satellite),
+            Point::new(end_orbit, end_satellite),
+        ))
     }
+}
+
+fn circular_bounds(occupied: &[bool; 256], modulus: u8) -> Option<(u8, u8)> {
+    let first = (0..modulus).find(|&index| occupied[index as usize])?;
+    let mut previous = first;
+    let mut largest_gap = 0;
+    let mut bounds = (first, first);
+
+    for current in (first + 1..modulus)
+        .filter(|&index| occupied[index as usize])
+        .chain(core::iter::once(first))
+    {
+        let gap = current.wrapping_sub(previous) % modulus;
+        if gap > largest_gap {
+            largest_gap = gap;
+            bounds = (current, previous);
+        }
+        previous = current;
+    }
+
+    Some(bounds)
 }
 
 #[cfg(test)]
@@ -244,6 +263,26 @@ mod tests {
 
         let grid_aoi = proj.geo_to_grid_aoi(&geo_aoi);
         assert!(grid_aoi.is_some());
+    }
+
+    #[test]
+    fn circular_bounds_preserve_a_wrapped_range() {
+        let mut occupied = [false; 256];
+        for index in [6, 7, 0, 1] {
+            occupied[index] = true;
+        }
+
+        assert_eq!(circular_bounds(&occupied, 8), Some((6, 1)));
+    }
+
+    #[test]
+    fn circular_bounds_cover_an_ordinary_range() {
+        let mut occupied = [false; 256];
+        for index in [2, 3, 4] {
+            occupied[index] = true;
+        }
+
+        assert_eq!(circular_bounds(&occupied, 8), Some((2, 4)));
     }
 
     #[test]

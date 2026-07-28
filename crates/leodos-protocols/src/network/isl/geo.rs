@@ -105,9 +105,7 @@ impl Ecef {
         }
 
         // Local "up" unit vector at the ground station
-        let gs_mag = libm::sqrtf(
-            gs.x * gs.x + gs.y * gs.y + gs.z * gs.z,
-        );
+        let gs_mag = libm::sqrtf(gs.x * gs.x + gs.y * gs.y + gs.z * gs.z);
         let ux = gs.x / gs_mag;
         let uy = gs.y / gs_mag;
         let uz = gs.z / gs_mag;
@@ -140,22 +138,35 @@ impl GeoAoi {
     pub fn contains(&self, point: LatLon) -> bool {
         let lat_ok =
             point.lat_deg <= self.upper_left.lat_deg && point.lat_deg >= self.lower_right.lat_deg;
-        let lon_ok =
-            point.lon_deg >= self.upper_left.lon_deg && point.lon_deg <= self.lower_right.lon_deg;
+        let lon_ok = if self.upper_left.lon_deg <= self.lower_right.lon_deg {
+            point.lon_deg >= self.upper_left.lon_deg
+                && point.lon_deg <= self.lower_right.lon_deg
+        } else {
+            point.lon_deg >= self.upper_left.lon_deg
+                || point.lon_deg <= self.lower_right.lon_deg
+        };
         lat_ok && lon_ok
     }
 
     /// Returns the center point of this AOI.
     pub fn center(&self) -> LatLon {
+        let mut lon_deg = self.upper_left.lon_deg + self.width_deg() / 2.0;
+        if lon_deg > 180.0 {
+            lon_deg -= 360.0;
+        }
         LatLon {
             lat_deg: (self.upper_left.lat_deg + self.lower_right.lat_deg) / 2.0,
-            lon_deg: (self.upper_left.lon_deg + self.lower_right.lon_deg) / 2.0,
+            lon_deg,
         }
     }
 
     /// Returns the longitudinal width in degrees.
     pub fn width_deg(&self) -> f32 {
-        self.lower_right.lon_deg - self.upper_left.lon_deg
+        if self.upper_left.lon_deg <= self.lower_right.lon_deg {
+            self.lower_right.lon_deg - self.upper_left.lon_deg
+        } else {
+            360.0 - self.upper_left.lon_deg + self.lower_right.lon_deg
+        }
     }
 
     /// Returns the latitudinal height in degrees.
@@ -221,6 +232,26 @@ mod tests {
     }
 
     #[test]
+    fn longitude_wrapping_aoi_contains_points_on_both_sides() {
+        let aoi = GeoAoi::new(LatLon::new(20.0, 170.0), LatLon::new(-20.0, -160.0));
+
+        assert!(aoi.contains(LatLon::new(0.0, 175.0)));
+        assert!(aoi.contains(LatLon::new(0.0, -170.0)));
+        assert!(!aoi.contains(LatLon::new(0.0, 0.0)));
+        assert!(!aoi.contains(LatLon::new(30.0, 175.0)));
+    }
+
+    #[test]
+    fn longitude_wrapping_aoi_width_and_center_follow_the_short_span() {
+        let aoi = GeoAoi::new(LatLon::new(20.0, 170.0), LatLon::new(-20.0, -160.0));
+        let center = aoi.center();
+
+        assert!(approx_eq(aoi.width_deg(), 30.0, 0.001));
+        assert!(approx_eq(center.lat_deg, 0.0, 0.001));
+        assert!(approx_eq(center.lon_deg, -175.0, 0.001));
+    }
+
+    #[test]
     fn test_elevation_directly_above() {
         // Satellite directly above (0,0) at 550 km
         let sat = Ecef {
@@ -230,11 +261,7 @@ mod tests {
         };
         let station = LatLon::new(0.0, 0.0);
         let elev = sat.elevation_from(station);
-        assert!(
-            approx_eq(elev, 90.0, 0.1),
-            "directly above: elev={}",
-            elev
-        );
+        assert!(approx_eq(elev, 90.0, 0.1), "directly above: elev={}", elev);
     }
 
     #[test]
