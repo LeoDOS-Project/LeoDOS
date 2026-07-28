@@ -153,15 +153,8 @@ where
     }
 }
 
-/// Distance, masked to the 14-bit SRSPP sequence space, that `seq` is
-/// strictly past `target` going forward. The half-space cutoff
-/// distinguishes "ahead" (small positive distance) from "behind"
-/// (large positive distance, which is really negative mod 2^14).
 pub(super) fn seq_strictly_past(seq: u16, target: u16) -> bool {
-    let span: u16 = SequenceCount::MAX + 1;
-    let half = span / 2;
-    let delta = seq.wrapping_sub(target) & SequenceCount::MAX;
-    delta > 0 && delta < half
+    SequenceCount::from(seq).is_after(SequenceCount::from(target))
 }
 
 /// Common path for routing an in-band segment (DATA payload or EOS

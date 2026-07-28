@@ -20,13 +20,8 @@ use super::SrsppError;
 use super::sleep_until;
 use super::ticks_to_duration;
 
-/// Distance, masked to the 14-bit SRSPP sequence space, that `seq` is
-/// strictly past `target` going forward.
 fn seq_strictly_past(seq: u16, target: u16) -> bool {
-    let span: u16 = SequenceCount::MAX + 1;
-    let half = span / 2;
-    let delta = seq.wrapping_sub(target) & SequenceCount::MAX;
-    delta > 0 && delta < half
+    SequenceCount::from(seq).is_after(SequenceCount::from(target))
 }
 
 /// Async srspp receiver.

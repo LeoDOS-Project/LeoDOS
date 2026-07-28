@@ -229,6 +229,8 @@ pub struct SequenceCount(u16);
 impl SequenceCount {
     /// The maximum valid sequence count value (16383).
     pub const MAX: u16 = 0b_00111111_11111111;
+    /// Half of the 14-bit sequence number space.
+    pub const HALF_RANGE: u16 = (Self::MAX + 1) / 2;
 
     /// Creates a new `SequenceCount` initialized to zero.
     pub fn new() -> Self {
@@ -243,6 +245,25 @@ impl SequenceCount {
     /// Returns the raw sequence count value.
     pub fn value(&self) -> u16 {
         self.0
+    }
+
+    /// Returns the forward distance from `earlier` to this count.
+    pub fn forward_distance_from(self, earlier: Self) -> u16 {
+        self.0.wrapping_sub(earlier.0) & Self::MAX
+    }
+
+    /// Returns whether this count is after `other` in the 14-bit sequence space.
+    ///
+    /// Counts exactly half of the sequence space apart are ambiguous and
+    /// therefore compare as neither before nor after.
+    pub fn is_after(self, other: Self) -> bool {
+        let distance = self.forward_distance_from(other);
+        distance > 0 && distance < Self::HALF_RANGE
+    }
+
+    /// Returns whether this count equals or follows `other`.
+    pub fn is_at_or_after(self, other: Self) -> bool {
+        self == other || self.is_after(other)
     }
 }
 
@@ -606,6 +627,27 @@ mod tests {
         timestamp: U64,
         reading: F32,
         status: u8,
+    }
+
+    #[test]
+    fn sequence_order_wraps_in_the_fourteen_bit_space() {
+        let last = SequenceCount::from(SequenceCount::MAX);
+        let first = SequenceCount::from(0);
+
+        assert_eq!(first.forward_distance_from(last), 1);
+        assert!(first.is_after(last));
+        assert!(first.is_at_or_after(last));
+        assert!(!last.is_after(first));
+        assert!(first.is_at_or_after(first));
+    }
+
+    #[test]
+    fn sequence_counts_half_a_cycle_apart_are_not_ordered() {
+        let first = SequenceCount::from(0);
+        let opposite = SequenceCount::from(SequenceCount::HALF_RANGE);
+
+        assert!(!first.is_after(opposite));
+        assert!(!opposite.is_after(first));
     }
 
     #[test]

@@ -5,16 +5,21 @@ use crate::network::{NetworkRead, NetworkWrite};
 use crate::network::isl::address::Address;
 use crate::network::isl::torus::Point;
 use crate::network::spp::Apid;
+use crate::network::spp::SequenceCount;
+use crate::network::spp::SequenceFlag;
 use crate::transport::srspp::machine::receiver::ReceiverConfig;
 use crate::transport::srspp::machine::receiver::ReceiverMachine;
 use crate::transport::srspp::machine::sender::SenderConfig;
+use crate::transport::srspp::packet::SrsppAckPacket;
 use crate::transport::srspp::packet::SrsppDataPacket;
+use crate::transport::srspp::packet::SrsppEosPacket;
 use crate::transport::srspp::rto::FixedRto;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tokio::time::Duration;
 use tokio::time::Instant;
+use zerocopy::IntoBytes;
 
 use super::{SrsppError, SrsppReceiver, SrsppSender};
 
@@ -178,6 +183,123 @@ async fn message_larger_than_the_sender_window_is_delivered() {
         .await
         .expect("incremental segmentation timed out");
     assert_eq!(received, message);
+}
+
+#[tokio::test]
+async fn end_of_stream_waits_for_earlier_data_and_duplicates_are_acknowledged() {
+    let (link_a, link_b) = MockLink::pair();
+    let incoming = link_a.send_queue.clone();
+    let acknowledgments = link_b.send_queue.clone();
+    let mut receiver: SrsppReceiver<
+        _,
+        ReceiverMachine<SRSPP_WIN, SRSPP_BUF, SRSPP_REASM>,
+        SRSPP_MTU,
+    > = SrsppReceiver::new(receiver_config(SAT_B), SAT_A, link_b, TICKS_PER_SEC);
+
+    let mut data_buffer = [0u8; SRSPP_MTU];
+    let data = SrsppDataPacket::builder()
+        .buffer(&mut data_buffer)
+        .source_address(SAT_A)
+        .connection_id(7)
+        .target(SAT_B)
+        .apid(Apid::new(APID).unwrap())
+        .function_code(0)
+        .sequence_count(SequenceCount::from(0))
+        .sequence_flag(SequenceFlag::Unsegmented)
+        .payload_len(4)
+        .build()
+        .unwrap();
+    data.payload.copy_from_slice(b"data");
+
+    let mut eos_buffer = [0u8; SRSPP_MTU];
+    let eos = SrsppEosPacket::builder()
+        .buffer(&mut eos_buffer)
+        .source_address(SAT_A)
+        .connection_id(7)
+        .target(SAT_B)
+        .apid(Apid::new(APID).unwrap())
+        .function_code(0)
+        .sequence_count(SequenceCount::from(1))
+        .build()
+        .unwrap();
+    let eos_bytes = eos.as_bytes().to_vec();
+
+    incoming.lock().await.push_back(eos_bytes.clone());
+    incoming.lock().await.push_back(data.as_bytes().to_vec());
+
+    let mut message = [0u8; 16];
+    let len = receiver.recv(&mut message).await.unwrap().unwrap();
+    assert_eq!(&message[..len], b"data");
+    assert_eq!(receiver.recv(&mut message).await.unwrap(), None);
+
+    acknowledgments.lock().await.clear();
+    incoming.lock().await.push_back(eos_bytes);
+    receiver.poll().await.unwrap();
+
+    let ack_bytes = acknowledgments
+        .lock()
+        .await
+        .pop_front()
+        .expect("duplicate end-of-stream was not acknowledged");
+    let ack = SrsppAckPacket::parse(&ack_bytes).unwrap();
+    assert_eq!(ack.ack_payload.cumulative_ack(), SequenceCount::from(1));
+}
+
+#[tokio::test]
+async fn end_of_stream_is_processed_when_the_sequence_count_wraps() {
+    let (link_a, link_b) = MockLink::pair();
+    let incoming = link_a.send_queue.clone();
+    let acknowledgments = link_b.send_queue.clone();
+    let mut receiver: SrsppReceiver<
+        _,
+        ReceiverMachine<SRSPP_WIN, SRSPP_BUF, SRSPP_REASM>,
+        SRSPP_MTU,
+    > = SrsppReceiver::new(receiver_config(SAT_B), SAT_A, link_b, TICKS_PER_SEC);
+    let mut packet_buffer = [0u8; SRSPP_MTU];
+    let mut message = [0u8; 1];
+
+    for sequence in 0..SequenceCount::MAX {
+        let data = SrsppDataPacket::builder()
+            .buffer(&mut packet_buffer)
+            .source_address(SAT_A)
+            .connection_id(9)
+            .target(SAT_B)
+            .apid(Apid::new(APID).unwrap())
+            .function_code(0)
+            .sequence_count(SequenceCount::from(sequence))
+            .sequence_flag(SequenceFlag::Unsegmented)
+            .payload_len(1)
+            .build()
+            .unwrap();
+        data.payload[0] = sequence as u8;
+        incoming.lock().await.push_back(data.as_bytes().to_vec());
+        assert_eq!(receiver.recv(&mut message).await.unwrap(), Some(1));
+        acknowledgments.lock().await.clear();
+    }
+
+    let eos = SrsppEosPacket::builder()
+        .buffer(&mut packet_buffer)
+        .source_address(SAT_A)
+        .connection_id(9)
+        .target(SAT_B)
+        .apid(Apid::new(APID).unwrap())
+        .function_code(0)
+        .sequence_count(SequenceCount::from(SequenceCount::MAX))
+        .build()
+        .unwrap();
+    incoming.lock().await.push_back(eos.as_bytes().to_vec());
+
+    assert_eq!(receiver.recv(&mut message).await.unwrap(), None);
+    let ack_bytes = acknowledgments
+        .lock()
+        .await
+        .pop_front()
+        .expect("end-of-stream was not acknowledged at sequence wrap");
+    let ack = SrsppAckPacket::parse(&ack_bytes).unwrap();
+    assert_eq!(
+        ack.ack_payload.cumulative_ack(),
+        SequenceCount::from(SequenceCount::MAX)
+    );
 }
 
 #[tokio::test]

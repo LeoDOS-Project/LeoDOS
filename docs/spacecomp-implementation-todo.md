@@ -231,13 +231,13 @@ The document specifies that SRSPP sequence counts advance modulo 16384, that a
 window contains no more than 8192 counts, and that end-of-stream consumes the
 next sequence count and is retransmitted until acknowledged.
 
-- [ ] Apply modular sequence comparisons consistently in sender, receiver, and
+- [x] Apply modular sequence comparisons consistently in sender, receiver, and
   acknowledgment processing.
-- [ ] Reject a configured window larger than 8192 packets.
-- [ ] Process end-of-stream only after all preceding packets have arrived.
-- [ ] Keep acknowledging duplicate end-of-stream packets after the receiving
+- [x] Reject a configured window larger than 8192 packets.
+- [x] Process end-of-stream only after all preceding packets have arrived.
+- [x] Keep acknowledging duplicate end-of-stream packets after the receiving
   channel closes.
-- [ ] Test sequence wraparound with data, acknowledgments, and end-of-stream.
+- [x] Test sequence wraparound with data, acknowledgments, and end-of-stream.
 
 ## Plan Construction
 

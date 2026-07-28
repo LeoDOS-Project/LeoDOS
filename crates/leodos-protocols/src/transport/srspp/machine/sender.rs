@@ -9,6 +9,8 @@ use crate::network::isl::address::{Address, RawAddress};
 use crate::network::spp::{Apid, SequenceCount, SequenceFlag};
 use heapless::Deque;
 
+use super::assert_valid_window_size;
+
 /// Maximum number of actions that can be emitted per event.
 const MAX_ACTIONS: usize = 32;
 
@@ -292,6 +294,7 @@ impl<'pool, P: BufferPool + 'pool, const WIN: usize, const MTU: usize>
         pool: &'pool P,
         buf_size: usize,
     ) -> Result<Self, P::Error> {
+        const { assert_valid_window_size::<WIN>() };
         Ok(Self {
             config,
             meta: [PacketMeta::default(); WIN],
@@ -531,8 +534,8 @@ impl<'pool, P: BufferPool + 'pool, const WIN: usize, const MTU: usize>
     /// Queue an end-of-stream packet for `target`. Like
     /// [`queue_packet`] but allocates a slot with no payload bytes
     /// and the `is_eos` flag set so the driver serializes it as
-    /// `SrsppEosPacket`. Consumes one sequence number; receiver
-    /// drops per-stream state once the cumulative ACK covers it.
+    /// `SrsppEosPacket`. It consumes one sequence number and remains
+    /// queued until the receiver acknowledges it.
     fn queue_eos(
         &mut self,
         target: Address,
@@ -575,17 +578,15 @@ impl<'pool, P: BufferPool + 'pool, const WIN: usize, const MTU: usize>
         selective_bitmap: u16,
         actions: &mut SenderActions,
     ) {
-        let ack_val = cumulative_ack.value();
         let mut freed_bytes = 0usize;
 
         // Clear acked packets (cumulative)
         for meta in &mut self.meta {
             if meta.state != SlotState::Empty {
-                let diff = ack_val.wrapping_sub(meta.seq) & SequenceCount::MAX;
-                if diff < (SequenceCount::MAX / 2) {
+                let sequence = SequenceCount::from(meta.seq);
+                if cumulative_ack.is_at_or_after(sequence) {
                     freed_bytes += meta.len;
-                    let seq = SequenceCount::from(meta.seq);
-                    actions.push(SenderAction::StopTimer { seq });
+                    actions.push(SenderAction::StopTimer { seq: sequence });
                     meta.state = SlotState::Empty;
                 }
             }
@@ -594,7 +595,8 @@ impl<'pool, P: BufferPool + 'pool, const WIN: usize, const MTU: usize>
         // Handle selective ACKs
         for bit_pos in 0..16u16 {
             if selective_bitmap & (1 << bit_pos) != 0 {
-                let acked_seq = (ack_val + 1 + bit_pos) & SequenceCount::MAX;
+                let acked_seq =
+                    (cumulative_ack.value() + 1 + bit_pos) & SequenceCount::MAX;
                 for meta in &mut self.meta {
                     if meta.state != SlotState::Empty && meta.seq == acked_seq {
                         freed_bytes += meta.len;
@@ -665,20 +667,20 @@ impl<'pool, P: BufferPool + 'pool, const WIN: usize, const MTU: usize>
 
     /// Recalculate `send_base` from the lowest unacknowledged sequence.
     fn update_send_base(&mut self) {
-        let mut min_unacked = self.next_seq;
-        let mut found = false;
+        let next = SequenceCount::from(self.next_seq);
+        let mut oldest = None;
 
         for meta in &self.meta {
             if meta.state != SlotState::Empty {
-                found = true;
-                let diff = min_unacked.wrapping_sub(meta.seq) & SequenceCount::MAX;
-                if diff < (SequenceCount::MAX / 2) && diff > 0 {
-                    min_unacked = meta.seq;
+                let sequence = SequenceCount::from(meta.seq);
+                let age = next.forward_distance_from(sequence);
+                if oldest.is_none_or(|(_, oldest_age)| age > oldest_age) {
+                    oldest = Some((meta.seq, age));
                 }
             }
         }
 
-        self.send_base = if found { min_unacked } else { self.next_seq };
+        self.send_base = oldest.map_or(self.next_seq, |(sequence, _)| sequence);
     }
 
     /// Compact the send buffer by shifting live payloads to the front.
@@ -1072,6 +1074,86 @@ mod tests {
         // Packet 1 still pending
         assert!(!sender.is_idle());
         assert!(sender.get_payload(SequenceCount::from(1)).is_some());
+    }
+
+    #[test]
+    fn cumulative_acknowledgment_wraps_with_the_sequence_count() {
+        let pool = HeapBufferPool::new(4096 + 64);
+        let mut sender: SenderMachine<'_, HeapBufferPool, 8, 512> =
+            SenderMachine::new(make_config(), &pool, 4096).unwrap();
+        let mut actions = SenderActions::new();
+        sender.next_seq = SequenceCount::MAX - 1;
+        sender.send_base = sender.next_seq;
+
+        for payload in [1, 2, 3] {
+            sender
+                .handle(
+                    SenderEvent::SendRequest {
+                        target: target(),
+                        data: &[payload],
+                    },
+                    &mut actions,
+                )
+                .unwrap();
+        }
+        for sequence in [SequenceCount::MAX - 1, SequenceCount::MAX, 0] {
+            sender.mark_transmitted(SequenceCount::from(sequence));
+        }
+        actions.clear();
+
+        sender
+            .handle(
+                SenderEvent::AckReceived {
+                    cumulative_ack: SequenceCount::from(0),
+                    selective_bitmap: 0,
+                },
+                &mut actions,
+            )
+            .unwrap();
+
+        assert!(sender.is_idle());
+        assert_eq!(sender.send_base, 1);
+        for sequence in [SequenceCount::MAX - 1, SequenceCount::MAX, 0] {
+            assert!(actions.iter().any(
+                |action| matches!(action, SenderAction::StopTimer { seq } if seq.value() == sequence)
+            ));
+        }
+    }
+
+    #[test]
+    fn selective_acknowledgment_wraps_with_the_sequence_count() {
+        let pool = HeapBufferPool::new(4096 + 64);
+        let mut sender: SenderMachine<'_, HeapBufferPool, 8, 512> =
+            SenderMachine::new(make_config(), &pool, 4096).unwrap();
+        let mut actions = SenderActions::new();
+        sender.next_seq = 0;
+        sender.send_base = 0;
+
+        for payload in [1, 2] {
+            sender
+                .handle(
+                    SenderEvent::SendRequest {
+                        target: target(),
+                        data: &[payload],
+                    },
+                    &mut actions,
+                )
+                .unwrap();
+        }
+        actions.clear();
+
+        sender
+            .handle(
+                SenderEvent::AckReceived {
+                    cumulative_ack: SequenceCount::from(SequenceCount::MAX),
+                    selective_bitmap: 0b10,
+                },
+                &mut actions,
+            )
+            .unwrap();
+
+        assert!(sender.get_payload(SequenceCount::from(0)).is_some());
+        assert!(sender.get_payload(SequenceCount::from(1)).is_none());
     }
 
     #[test]

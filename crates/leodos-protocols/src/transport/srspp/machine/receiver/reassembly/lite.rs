@@ -8,6 +8,7 @@ use super::super::ReceiverBackend;
 use super::super::ReceiverError;
 use super::super::base::ReceiverBase;
 use super::super::utils::GapTracker;
+use super::super::super::assert_valid_window_size;
 
 /// Half-memory backend — reorder and reassembly share one buffer.
 ///
@@ -48,6 +49,7 @@ impl<const REASM: usize, const WIN: usize, const MTU: usize> ReceiverBackend
     for LiteReceiver<REASM, WIN, MTU>
 {
     fn new() -> Self {
+        const { assert_valid_window_size::<WIN>() };
         Self {
             base: ReceiverBase::new(),
             message_buf: [0u8; REASM],

@@ -8,6 +8,7 @@ use super::super::ReceiverError;
 use super::super::base::ReceiverBase;
 use super::super::utils::Bitset;
 use super::super::utils::BumpSlab;
+use super::super::super::assert_valid_window_size;
 
 /// Metadata for a single buffered out-of-order segment.
 #[derive(Clone, Copy, Default)]
@@ -57,6 +58,7 @@ impl<const WIN: usize, const BUF: usize, const REASM: usize> ReceiverBackend
     for PackedReceiver<WIN, BUF, REASM>
 {
     fn new() -> Self {
+        const { assert_valid_window_size::<WIN>() };
         Self {
             base: ReceiverBase::new(),
             occupied: Bitset::new(),

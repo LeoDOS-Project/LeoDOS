@@ -8,6 +8,7 @@ use super::super::ReceiverError;
 use super::super::base::ReceiverBase;
 use super::super::utils::Bitset;
 use super::super::utils::SlotMap;
+use super::super::super::assert_valid_window_size;
 
 /// Fastest backend — O(1) insert and O(1) delivery.
 ///
@@ -49,6 +50,7 @@ impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
     for FastReceiver<WIN, MTU, REASM, TOTAL>
 {
     fn new() -> Self {
+        const { assert_valid_window_size::<WIN>() };
         Self {
             base: ReceiverBase::new(),
             occupied: Bitset::new(),

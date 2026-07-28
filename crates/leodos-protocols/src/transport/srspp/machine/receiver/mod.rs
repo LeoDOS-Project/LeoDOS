@@ -648,6 +648,7 @@ mod tests {
     #[test]
     fn fast_receiver_seq_wraparound() {
         let mut rx: FastReceiver<8, 512, 8192, 4096> = FastReceiver::new();
+        let mut ack_state = AckState::new(&make_config(), test_remote_address());
 
         for i in 0..SequenceCount::MAX {
             rx.handle_data(
@@ -659,16 +660,28 @@ mod tests {
             discard_message(&mut rx);
         }
 
-        rx.handle_data(
-            SequenceCount::from(SequenceCount::MAX),
-            SequenceFlag::Unsegmented,
-            &[0xFF],
-        )
-        .unwrap();
+        let outcome = rx
+            .handle_data(
+                SequenceCount::from(SequenceCount::MAX),
+                SequenceFlag::Unsegmented,
+                &[0xFF],
+            )
+            .unwrap();
+        let ack = ack_state
+            .on_data(outcome, rx.expected_seq(), rx.recv_bitmap())
+            .ack
+            .unwrap();
+        assert_eq!(ack.cumulative_ack, SequenceCount::from(SequenceCount::MAX));
         consume_and_compare(&mut rx, &[0xFF]);
 
-        rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[0x00])
+        let outcome = rx
+            .handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[0x00])
             .unwrap();
+        let ack = ack_state
+            .on_data(outcome, rx.expected_seq(), rx.recv_bitmap())
+            .ack
+            .unwrap();
+        assert_eq!(ack.cumulative_ack, SequenceCount::from(0));
         consume_and_compare(&mut rx, &[0x00]);
         assert_eq!(rx.expected_seq().value(), 1);
     }
