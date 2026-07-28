@@ -1288,7 +1288,9 @@ A connection is identified by the sender's source address and connection ID.
 The sender may reuse an ID only after the End-of-stream acknowledgment has
 arrived and the configured reuse delay has elapsed. That delay must be at least
 the maximum time an old packet may remain in transit, preventing a late packet
-from being accepted as part of a new connection.
+from being accepted as part of a new connection. Receiver state for the closed
+connection is retained for the same delay, allowing delayed duplicate packets
+to be recognized as part of the old connection.
 
 \subsubsection{Configuration}
 
@@ -1319,7 +1321,7 @@ Sender & Function code & 0 & Function code in outgoing Space Packet secondary he
 Sender & Message buffer & 4096 bytes & Storage retained for data awaiting acknowledgment. \\
 Sender & Retransmission timeout & Mission-defined & Time to wait before retransmitting an unacknowledged packet. \\
 Sender & Maximum retransmits & Unlimited & Optional limit on retransmissions after the initial transmission. \\
-Sender & Connection reuse delay & Mission-defined & Minimum delay before reusing a connection ID. \\
+Both & Connection reuse delay & Mission-defined & Minimum delay before reusing a connection ID. \\
 Receiver & Local address & Mission-defined & Address that identifies the receiving satellite or ground station. \\
 Receiver & APID & Mission-defined & Space Packet APID accepted by the receiver. \\
 Receiver & Function code & 0 & Function code in outgoing acknowledgment packet secondary headers. \\

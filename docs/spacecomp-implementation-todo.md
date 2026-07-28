@@ -142,10 +142,10 @@ closes remains open.
 - [x] Identify each connection by source address and connection ID.
 - [x] Retain closed receiver state long enough to acknowledge duplicate
   end-of-stream packets.
-- [ ] Delay connection-ID reuse until end-of-stream is acknowledged and the
+- [x] Delay connection-ID reuse until end-of-stream is acknowledged and the
   configured reuse delay has elapsed.
 - [x] Test concurrent channels between the same two satellites.
-- [ ] Test a delayed packet from an old connection after its ID becomes
+- [x] Test a delayed packet from an old connection after its ID becomes
   available for reuse.
 
 ## Capacity Configuration

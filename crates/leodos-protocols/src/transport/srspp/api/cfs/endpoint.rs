@@ -14,8 +14,9 @@
 //! 2. Two receivers bound to the same source are not allowed.
 //! 3. A listener and any explicit receiver are mutually exclusive.
 //!
-//! View handles release their slot on drop, so the slots are reusable
-//! across the endpoint's lifetime.
+//! Dropping a sender releases its slot after end-of-stream has been
+//! acknowledged. Receiver and listener handles release their bindings
+//! when dropped.
 
 use core::cell::Cell;
 use core::future::poll_fn;
@@ -59,10 +60,10 @@ use super::clock::Clock;
 use super::receiver::ACK_BUFFER_SIZE;
 use super::receiver::MultiReceiverState;
 use super::receiver::StreamState;
+use super::receiver::eos_reached;
 use super::receiver::handle_timeouts as receiver_handle_timeouts;
 use super::receiver::next_deadline as receiver_next_deadline;
 use super::receiver::process_data;
-use super::receiver::seq_strictly_past;
 use super::sender::DtnContext;
 use super::sender::SenderState;
 use super::sender::drain_stored;
@@ -113,12 +114,15 @@ struct TxBinding {
     connection_id: u8,
 }
 
-/// Pre-allocated sender slot. Bound on `sender()`, reset and unbound
-/// when the sender is dropped.
+/// Pre-allocated sender slot. Bound on `sender()` and released after
+/// its sender has closed cleanly and been dropped.
 struct TxSlot<'pool, E, P: BufferPool + 'pool, const WIN: usize, const MTU: usize> {
     binding: Cell<Option<TxBinding>>,
+    release_requested: Cell<bool>,
     state: SyncRefCell<SenderState<'pool, E, P, WIN, MTU>>,
 }
+
+const CONNECTION_ID_COUNT: usize = u8::MAX as usize + 1;
 
 /// Errors produced by [`SrsppEndpoint`] view constructors.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -141,6 +145,9 @@ pub enum EndpointError<E> {
     /// All sender slots are in use.
     #[error("no free tx slots")]
     NoTxSlots,
+    /// Every connection ID is active or waiting for its reuse delay.
+    #[error("no connection IDs available")]
+    NoConnectionIds,
     /// All receiver slots are in use.
     #[error("no free rx slots")]
     NoRxSlots,
@@ -169,6 +176,9 @@ pub struct SrsppEndpoint<
     mode: Cell<Mode>,
     shutdown: Cell<bool>,
     dtn: SyncRefCell<DtnContext<S, Re>>,
+    retired_connection_ids: SyncRefCell<[Option<SysTime>; CONNECTION_ID_COUNT]>,
+    last_now: Cell<Option<SysTime>>,
+    connection_reuse_delay: Duration,
     origin: Address,
 }
 
@@ -211,12 +221,14 @@ impl<
     ///
     /// Each sender slot reserves `buf_size` bytes from `pool` for its
     /// send buffer. The receive side allocates per-source state lazily
-    /// as packets arrive.
+    /// as packets arrive. `connection_reuse_delay` must be at least the
+    /// maximum time that an old packet may remain in transit.
     pub fn new(
         pool: &'pool P,
         buf_size: usize,
         sender_config: SenderConfig,
         receiver_config: ReceiverConfig,
+        connection_reuse_delay_ms: u32,
         store: S,
         reachable: Re,
     ) -> Result<Self, P::Error> {
@@ -227,6 +239,7 @@ impl<
             let machine = SenderMachine::new(sender_config.clone(), pool, buf_size)?;
             let _ = tx_slots.push(TxSlot {
                 binding: Cell::new(None),
+                release_requested: Cell::new(false),
                 state: SyncRefCell::new(SenderState {
                     machine,
                     actions: SenderActions::new(),
@@ -248,6 +261,9 @@ impl<
             mode: Cell::new(Mode::None),
             shutdown: Cell::new(false),
             dtn: SyncRefCell::new(DtnContext { store, reachable }),
+            retired_connection_ids: SyncRefCell::new([None; CONNECTION_ID_COUNT]),
+            last_now: Cell::new(None),
+            connection_reuse_delay: Duration::from_millis(connection_reuse_delay_ms),
             origin,
         })
     }
@@ -270,16 +286,16 @@ impl<
         &self,
         target: Address,
     ) -> Result<EndpointSender<'_, 'pool, E, P, S, Re, WIN, MTU>, EndpointError<E>> {
-        let Some((connection_id, slot)) = self
+        let Some(slot) = self
             .tx_slots
             .iter()
-            .enumerate()
-            .find(|(_, slot)| slot.binding.get().is_none())
+            .find(|slot| slot.binding.get().is_none())
         else {
             return Err(EndpointError::NoTxSlots);
         };
-        let connection_id = u8::try_from(connection_id).map_err(|_| EndpointError::NoTxSlots)?;
+        let connection_id = self.allocate_connection_id()?;
         reset_slot(slot);
+        slot.release_requested.set(false);
         slot.binding.set(Some(TxBinding {
             target,
             connection_id,
@@ -287,6 +303,10 @@ impl<
         Ok(EndpointSender {
             state: &slot.state,
             slot_binding: &slot.binding,
+            release_requested: &slot.release_requested,
+            retired_connection_ids: &self.retired_connection_ids,
+            last_now: &self.last_now,
+            connection_reuse_delay: self.connection_reuse_delay,
             dtn: &self.dtn,
             origin: self.origin,
             target,
@@ -365,6 +385,10 @@ impl<
         let mut ack_buffer = [0u8; ACK_BUFFER_SIZE];
 
         loop {
+            let now = clock.now();
+            self.last_now.set(Some(now));
+            self.retire_released_senders(now);
+
             if let Some(e) = self.global_error() {
                 return Err(e);
             }
@@ -476,6 +500,7 @@ impl<
         L: NetworkWrite<Error = E>,
         C: Clock,
     {
+        self.last_now.set(Some(clock.now()));
         let Ok(parsed) = SrsppPacket::parse(packet) else {
             return Ok(());
         };
@@ -490,7 +515,15 @@ impl<
                         return Ok(());
                     }
                 }
-                process_data(&self.rx_state, ack_buffer, packet, clock, link).await
+                process_data(
+                    &self.rx_state,
+                    ack_buffer,
+                    packet,
+                    self.connection_reuse_delay,
+                    clock,
+                    link,
+                )
+                .await
             }
             Ok(SrsppType::Ack) => {
                 let Ok(ack) = SrsppAckPacket::parse(packet) else {
@@ -540,6 +573,45 @@ impl<
         self.rx_state.with(|s| s.error.clone())
     }
 
+    fn allocate_connection_id(&self) -> Result<u8, EndpointError<E>> {
+        let now = self.last_now.get();
+        for raw in 0..CONNECTION_ID_COUNT {
+            let connection_id = raw as u8;
+            let active = self.tx_slots.iter().any(|slot| {
+                slot.binding
+                    .get()
+                    .is_some_and(|binding| binding.connection_id == connection_id)
+            });
+            if active {
+                continue;
+            }
+
+            let available = self.retired_connection_ids.with(|retired| {
+                retired[raw].is_none_or(|deadline| now.is_some_and(|time| time >= deadline))
+            });
+            if available {
+                self.retired_connection_ids.with_mut(|retired| {
+                    retired[raw] = None;
+                });
+                return Ok(connection_id);
+            }
+        }
+        Err(EndpointError::NoConnectionIds)
+    }
+
+    fn retire_released_senders(&self, now: SysTime) {
+        for slot in self.tx_slots.iter() {
+            if slot.release_requested.get() {
+                retire_slot(
+                    slot,
+                    &self.retired_connection_ids,
+                    self.connection_reuse_delay,
+                    now,
+                );
+            }
+        }
+    }
+
     /// True when no live sender slot has work in flight and every
     /// receiver stream has surfaced its EOS to a consumer. Paired with
     /// the `shutdown` flag to drive a clean run-loop exit.
@@ -570,9 +642,69 @@ where
     });
 }
 
+fn retire_slot<'pool, E, P, const WIN: usize, const MTU: usize>(
+    slot: &TxSlot<'pool, E, P, WIN, MTU>,
+    retired_connection_ids: &SyncRefCell<[Option<SysTime>; CONNECTION_ID_COUNT]>,
+    connection_reuse_delay: Duration,
+    now: SysTime,
+) where
+    P: BufferPool + 'pool,
+{
+    retire_sender_state(
+        &slot.state,
+        &slot.binding,
+        &slot.release_requested,
+        retired_connection_ids,
+        connection_reuse_delay,
+        now,
+    );
+}
+
+fn retire_sender_state<'pool, E, P, const WIN: usize, const MTU: usize>(
+    state: &SyncRefCell<SenderState<'pool, E, P, WIN, MTU>>,
+    slot_binding: &Cell<Option<TxBinding>>,
+    release_requested: &Cell<bool>,
+    retired_connection_ids: &SyncRefCell<[Option<SysTime>; CONNECTION_ID_COUNT]>,
+    connection_reuse_delay: Duration,
+    now: SysTime,
+) where
+    P: BufferPool + 'pool,
+{
+    let ready =
+        state.with(|sender| sender.closed && sender.error.is_none() && sender.machine.is_idle());
+    if !ready {
+        return;
+    }
+    let Some(binding) = slot_binding.get() else {
+        return;
+    };
+
+    reset_sender_state(state);
+    retired_connection_ids.with_mut(|retired| {
+        retired[binding.connection_id as usize] = Some(now + SysTime::from(connection_reuse_delay));
+    });
+    slot_binding.set(None);
+    release_requested.set(false);
+}
+
+fn reset_sender_state<'pool, E, P, const WIN: usize, const MTU: usize>(
+    state: &SyncRefCell<SenderState<'pool, E, P, WIN, MTU>>,
+) where
+    P: BufferPool + 'pool,
+{
+    state.with_mut(|sender| {
+        sender.machine.reset();
+        sender.actions.clear();
+        sender.timers = TimerSet::new();
+        sender.closed = false;
+        sender.error = None;
+    });
+}
+
 /// Outbound view bound to a single target.
 ///
-/// Drop frees the slot so the endpoint can rebind it to another target.
+/// Drop requests release of the slot. Rebinding occurs only after
+/// end-of-stream has been acknowledged.
 pub struct EndpointSender<
     'a,
     'pool,
@@ -585,6 +717,10 @@ pub struct EndpointSender<
 > {
     state: &'a SyncRefCell<SenderState<'pool, E, P, WIN, MTU>>,
     slot_binding: &'a Cell<Option<TxBinding>>,
+    release_requested: &'a Cell<bool>,
+    retired_connection_ids: &'a SyncRefCell<[Option<SysTime>; CONNECTION_ID_COUNT]>,
+    last_now: &'a Cell<Option<SysTime>>,
+    connection_reuse_delay: Duration,
     dtn: &'a SyncRefCell<DtnContext<S, Re>>,
     origin: Address,
     target: Address,
@@ -603,14 +739,17 @@ impl<
 > Drop for EndpointSender<'a, 'pool, E, P, S, Re, WIN, MTU>
 {
     fn drop(&mut self) {
-        self.state.with_mut(|s| {
-            s.machine.reset();
-            s.actions.clear();
-            s.timers = TimerSet::new();
-            s.closed = false;
-            s.error = None;
-        });
-        self.slot_binding.set(None);
+        self.release_requested.set(true);
+        if let Some(now) = self.last_now.get() {
+            retire_sender_state(
+                self.state,
+                self.slot_binding,
+                self.release_requested,
+                self.retired_connection_ids,
+                self.connection_reuse_delay,
+                now,
+            );
+        }
     }
 }
 
@@ -643,6 +782,9 @@ impl<
         &mut self,
         data: &(impl IntoBytes + Immutable + ?Sized),
     ) -> Result<(), TransportError<E>> {
+        if self.state.with(|s| s.closed) {
+            return Err(TransportError::ConnectionClosed);
+        }
         let target = self.target;
         let data = data.as_bytes();
 
@@ -714,6 +856,9 @@ impl<
 
     /// Sends an end-of-stream packet to the bound target.
     pub async fn send_eos(&mut self) -> Result<(), TransportError<E>> {
+        if self.state.with(|s| s.closed) {
+            return Err(TransportError::ConnectionClosed);
+        }
         let target = self.target;
         poll_fn(|_cx| {
             self.state.with(|s| {
@@ -731,7 +876,9 @@ impl<
 
         self.state.with_mut(|s| {
             s.machine
-                .handle(SenderEvent::SendEos { target }, &mut s.actions)
+                .handle(SenderEvent::SendEos { target }, &mut s.actions)?;
+            s.closed = true;
+            Ok::<(), SenderError>(())
         })?;
         Ok(())
     }
@@ -743,8 +890,8 @@ impl<
 
     /// Waits until all queued data has been acknowledged.
     ///
-    /// Drop alone abandons in-flight data; call `flush` first if the
-    /// caller needs delivery confirmation before releasing the slot.
+    /// Send end-of-stream before dropping the sender. A sender that is
+    /// dropped without closing keeps its connection ID reserved.
     pub async fn flush(&mut self) -> Result<(), TransportError<E>> {
         poll_fn(|_cx| {
             self.state.with(|s| {
@@ -1055,16 +1202,6 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
 enum PeekOutcome {
     Data,
     Eos,
-}
-
-/// True when the EOS marker has been delivered to (and ACKed by) the
-/// receiver state machine — i.e. expected_seq has advanced strictly
-/// past the recorded `eos_seq`.
-fn eos_reached<R: ReceiverBackend>(stream: &StreamState<R>) -> bool {
-    let Some(eos) = stream.eos_seq else {
-        return false;
-    };
-    seq_strictly_past(stream.machine.expected_seq().value(), eos.value())
 }
 
 /// Decide what the next recv event for `stream` should be without

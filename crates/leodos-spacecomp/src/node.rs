@@ -456,6 +456,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             TX_BUF,
             sender_config,
             receiver_config,
+            config.connection_reuse_delay_ms,
             store,
             reachable,
         )?;

@@ -146,6 +146,7 @@ async fn run() -> Result<(), CfsError> {
         SRSPP_BUF_SIZE,
         sender_config,
         receiver_config,
+        60_000,
         NoStore,
         AlwaysReachable,
     )?;

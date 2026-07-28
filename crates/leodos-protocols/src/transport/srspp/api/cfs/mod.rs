@@ -41,6 +41,9 @@ pub enum TransportError<E> {
         /// Sequence count of the packet that reached the limit.
         sequence: u16,
     },
+    /// End-of-stream has already been queued for this connection.
+    #[error("connection is closed")]
+    ConnectionClosed,
 }
 
 /// Fixed-capacity set of retransmission timers keyed by sequence number.

@@ -37,6 +37,8 @@ pub(super) struct StreamState<R: ReceiverBackend> {
     pub(super) ack_state: AckState,
     pub(super) ack_deadline: Option<SysTime>,
     pub(super) progress_deadline: Option<SysTime>,
+    /// Time when the receiver had accepted every packet through EOS.
+    pub(super) closed_at: Option<SysTime>,
     /// Sequence number of the EOS packet, once observed on the wire.
     /// Set by [`process_eos`] and consumed by recv views to surface the
     /// end-of-stream signal exactly once.
@@ -62,6 +64,7 @@ pub(super) async fn process_data<E, R, C, const MAX_STREAMS: usize>(
     state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS>>,
     ack_buffer: &mut [u8],
     packet: &[u8],
+    connection_reuse_delay: Duration,
     clock: &C,
     link: &mut impl NetworkWrite<Error = E>,
 ) -> Result<(), TransportError<E>>
@@ -73,6 +76,9 @@ where
     let Ok(parsed) = SrsppPacket::parse(packet) else {
         return Ok(());
     };
+    let now = clock.now();
+    prune_closed_streams(state, now, connection_reuse_delay);
+
     match parsed.srspp_type() {
         Ok(SrsppType::Data) => {
             let Ok(data) = SrsppDataPacket::parse(packet) else {
@@ -84,29 +90,8 @@ where
             );
             let seq = data.primary.sequence_count();
             let flags = data.primary.sequence_flag();
-            // DATA arriving after the previous connection's EOS was
-            // ACKed at the protocol layer = new connection. Reap so the
-            // fresh stream starts at expected_seq=0. We use protocol-
-            // level eos_reached rather than listener-observed
-            // eos_observed because the next ping can arrive before the
-            // listener has drained the EOS event.
-            state.with_mut(|s| {
-                let should_reap = s
-                    .streams
-                    .get(&connection)
-                    .and_then(|stream| {
-                        let eos = stream.eos_seq?;
-                        Some(seq_strictly_past(
-                            stream.machine.expected_seq().value(),
-                            eos.value(),
-                        ))
-                    })
-                    .unwrap_or(false);
-                if should_reap {
-                    let _ = s.streams.remove(&connection);
-                }
-            });
             let result = drive_segment(state, connection, seq, flags, &data.payload)?;
+            record_closed_time(state, connection, now);
             drive_actions(state, ack_buffer, connection, result, clock, link).await
         }
         Ok(SrsppType::Eos) => {
@@ -131,6 +116,7 @@ where
                             ack_state: AckState::new(&s.config, connection.sender()),
                             ack_deadline: None,
                             progress_deadline: None,
+                            closed_at: None,
                             eos_seq: None,
                             eos_observed: false,
                         },
@@ -147,6 +133,7 @@ where
             // resulting empty message is drained inside drive_segment so
             // the consumer never observes it as a 0-byte data event.
             let result = drive_segment(state, connection, seq, flags, &[])?;
+            record_closed_time(state, connection, now);
             drive_actions(state, ack_buffer, connection, result, clock, link).await
         }
         _ => Ok(()),
@@ -155,6 +142,13 @@ where
 
 pub(super) fn seq_strictly_past(seq: u16, target: u16) -> bool {
     SequenceCount::from(seq).is_after(SequenceCount::from(target))
+}
+
+pub(super) fn eos_reached<R: ReceiverBackend>(stream: &StreamState<R>) -> bool {
+    let Some(eos) = stream.eos_seq else {
+        return false;
+    };
+    seq_strictly_past(stream.machine.expected_seq().value(), eos.value())
 }
 
 /// Common path for routing an in-band segment (DATA payload or EOS
@@ -180,6 +174,7 @@ where
                     ack_state: AckState::new(&s.config, connection.sender()),
                     ack_deadline: None,
                     progress_deadline: None,
+                    closed_at: None,
                     eos_seq: None,
                     eos_observed: false,
                 },
@@ -217,6 +212,46 @@ where
             Ok(HandleResult::default())
         }
     })
+}
+
+fn record_closed_time<E, R, const MAX_STREAMS: usize>(
+    state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS>>,
+    connection: Connection,
+    now: SysTime,
+) where
+    R: ReceiverBackend,
+{
+    state.with_mut(|receiver| {
+        let Some(stream) = receiver.streams.get_mut(&connection) else {
+            return;
+        };
+        if stream.closed_at.is_none() && eos_reached(stream) {
+            stream.closed_at = Some(now);
+        }
+    });
+}
+
+fn prune_closed_streams<E, R, const MAX_STREAMS: usize>(
+    state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS>>,
+    now: SysTime,
+    connection_reuse_delay: Duration,
+) where
+    R: ReceiverBackend,
+{
+    let delay = SysTime::from(connection_reuse_delay);
+    state.with_mut(|receiver| {
+        let expired = receiver
+            .streams
+            .iter()
+            .filter_map(|(connection, stream)| {
+                let closed_at = stream.closed_at?;
+                (stream.eos_observed && now >= closed_at + delay).then_some(*connection)
+            })
+            .collect::<heapless::Vec<_, MAX_STREAMS>>();
+        for connection in expired {
+            let _ = receiver.streams.remove(&connection);
+        }
+    });
 }
 
 /// Walks expired ACK and progress timers across all streams.

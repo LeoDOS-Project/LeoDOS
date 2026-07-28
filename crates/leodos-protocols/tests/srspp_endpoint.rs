@@ -28,6 +28,8 @@ use leodos_protocols::network::NetworkRead;
 use leodos_protocols::network::NetworkWrite;
 use leodos_protocols::network::isl::address::Address;
 use leodos_protocols::network::spp::Apid;
+use leodos_protocols::network::spp::SequenceCount;
+use leodos_protocols::network::spp::SequenceFlag;
 use leodos_protocols::transport::srspp::api::cfs::Clock;
 use leodos_protocols::transport::srspp::api::cfs::ReceiveDecision;
 use leodos_protocols::transport::srspp::api::cfs::RecvKind;
@@ -39,6 +41,7 @@ use leodos_protocols::transport::srspp::machine::receiver::ReceiverMachine;
 use leodos_protocols::transport::srspp::machine::sender::SenderConfig;
 use leodos_protocols::transport::srspp::packet::SrsppDataPacket;
 use leodos_protocols::transport::srspp::rto::FixedRto;
+use zerocopy::IntoBytes;
 
 // ── Mock clock ───────────────────────────────────────────────
 
@@ -67,6 +70,45 @@ impl Clock for MockClock {
     }
 }
 
+#[derive(Clone)]
+struct AdjustableClock {
+    millis: Rc<Cell<u32>>,
+    now_calls: Rc<Cell<usize>>,
+}
+
+impl AdjustableClock {
+    fn new() -> Self {
+        Self {
+            millis: Rc::new(Cell::new(0)),
+            now_calls: Rc::new(Cell::new(0)),
+        }
+    }
+
+    fn set_millis(&self, millis: u32) {
+        self.millis.set(millis);
+    }
+}
+
+impl Clock for AdjustableClock {
+    fn now(&self) -> SysTime {
+        self.now_calls.set(self.now_calls.get() + 1);
+        SysTime::from(Duration::from_millis(self.millis.get()))
+    }
+
+    fn sleep(&self, _duration: Duration) -> impl core::future::Future<Output = ()> {
+        let mut yielded = false;
+        poll_fn(move |cx| {
+            if yielded {
+                Poll::Ready(())
+            } else {
+                yielded = true;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        })
+    }
+}
+
 // ── Mock link ────────────────────────────────────────────────
 
 /// In-memory paired byte mirror. `pair()` returns two endpoints whose
@@ -74,6 +116,7 @@ impl Clock for MockClock {
 struct MockLink {
     send_queue: Rc<RefCell<VecDeque<Vec<u8>>>>,
     recv_queue: Rc<RefCell<VecDeque<Vec<u8>>>>,
+    reads: Rc<Cell<usize>>,
 }
 
 impl MockLink {
@@ -83,10 +126,12 @@ impl MockLink {
         let a = MockLink {
             send_queue: a_to_b.clone(),
             recv_queue: b_to_a.clone(),
+            reads: Rc::new(Cell::new(0)),
         };
         let b = MockLink {
             send_queue: b_to_a,
             recv_queue: a_to_b,
+            reads: Rc::new(Cell::new(0)),
         };
         (a, b)
     }
@@ -110,6 +155,7 @@ impl NetworkRead for MockLink {
         poll_fn(|cx| {
             let mut q = self.recv_queue.borrow_mut();
             if let Some(packet) = q.pop_front() {
+                self.reads.set(self.reads.get() + 1);
                 let len = packet.len().min(buffer.len());
                 buffer[..len].copy_from_slice(&packet[..len]);
                 Poll::Ready(Ok(len))
@@ -122,6 +168,36 @@ impl NetworkRead for MockLink {
         })
         .await
     }
+}
+
+fn data_packet(connection_id: u8, payload: &[u8]) -> Vec<u8> {
+    let mut buffer = vec![0u8; SrsppDataPacket::HEADER_SIZE + payload.len()];
+    let packet = SrsppDataPacket::builder()
+        .buffer(&mut buffer)
+        .source_address(addr_a())
+        .connection_id(connection_id)
+        .target(addr_b())
+        .apid(Apid::new(0x42).unwrap())
+        .function_code(0)
+        .sequence_count(SequenceCount::from(0))
+        .sequence_flag(SequenceFlag::Unsegmented)
+        .payload_len(payload.len())
+        .build()
+        .unwrap();
+    packet.payload.copy_from_slice(payload);
+    packet.as_bytes().to_vec()
+}
+
+async fn wait_until(mut condition: impl FnMut() -> bool) {
+    poll_fn(|cx| {
+        if condition() {
+            Poll::Ready(())
+        } else {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await
 }
 
 // ── Test config ──────────────────────────────────────────────
@@ -194,6 +270,7 @@ fn endpoint_data_roundtrip() {
         SRSPP_BUF,
         sender_config(addr_a()),
         receiver_config(addr_a()),
+        100,
         NoStore,
         AlwaysReachable,
     )
@@ -203,6 +280,7 @@ fn endpoint_data_roundtrip() {
         SRSPP_BUF,
         sender_config(addr_b()),
         receiver_config(addr_b()),
+        100,
         NoStore,
         AlwaysReachable,
     )
@@ -246,6 +324,7 @@ fn listener_retries_a_message_without_consuming_it() {
         SRSPP_BUF,
         sender_config(addr_a()),
         receiver_config(addr_a()),
+        100,
         NoStore,
         AlwaysReachable,
     )
@@ -255,6 +334,7 @@ fn listener_retries_a_message_without_consuming_it() {
         SRSPP_BUF,
         sender_config(addr_b()),
         receiver_config(addr_b()),
+        100,
         NoStore,
         AlwaysReachable,
     )
@@ -312,6 +392,7 @@ fn endpoint_retains_back_to_back_messages_until_they_are_received() {
         SRSPP_BUF,
         sender_config(addr_a()),
         receiver_config(addr_a()),
+        100,
         NoStore,
         AlwaysReachable,
     )
@@ -321,6 +402,7 @@ fn endpoint_retains_back_to_back_messages_until_they_are_received() {
         SRSPP_BUF,
         sender_config(addr_b()),
         receiver_config(addr_b()),
+        100,
         NoStore,
         AlwaysReachable,
     )
@@ -378,6 +460,7 @@ fn concurrent_connections_to_the_same_target_are_demultiplexed() {
         SRSPP_BUF,
         sender_config(addr_a()),
         receiver_config(addr_a()),
+        100,
         NoStore,
         AlwaysReachable,
     )
@@ -387,6 +470,7 @@ fn concurrent_connections_to_the_same_target_are_demultiplexed() {
         SRSPP_BUF,
         sender_config(addr_b()),
         receiver_config(addr_b()),
+        100,
         NoStore,
         AlwaysReachable,
     )
@@ -463,6 +547,7 @@ fn endpoint_empty_data_is_data_zero_not_eos() {
         SRSPP_BUF,
         sender_config(addr_a()),
         receiver_config(addr_a()),
+        100,
         NoStore,
         AlwaysReachable,
     )
@@ -472,6 +557,7 @@ fn endpoint_empty_data_is_data_zero_not_eos() {
         SRSPP_BUF,
         sender_config(addr_b()),
         receiver_config(addr_b()),
+        100,
         NoStore,
         AlwaysReachable,
     )
@@ -520,6 +606,7 @@ fn endpoint_eos_roundtrip() {
         SRSPP_BUF,
         sender_config(addr_a()),
         receiver_config(addr_a()),
+        100,
         NoStore,
         AlwaysReachable,
     )
@@ -529,6 +616,7 @@ fn endpoint_eos_roundtrip() {
         SRSPP_BUF,
         sender_config(addr_b()),
         receiver_config(addr_b()),
+        100,
         NoStore,
         AlwaysReachable,
     )
@@ -586,6 +674,7 @@ async fn endpoint_multi_cycle_ping_pong() {
         SRSPP_BUF,
         sender_config(addr_a()),
         receiver_config(addr_a()),
+        100,
         NoStore,
         AlwaysReachable,
     )
@@ -595,6 +684,7 @@ async fn endpoint_multi_cycle_ping_pong() {
         SRSPP_BUF,
         sender_config(addr_b()),
         receiver_config(addr_b()),
+        100,
         NoStore,
         AlwaysReachable,
     )
@@ -659,4 +749,99 @@ async fn endpoint_multi_cycle_ping_pong() {
         r = run_g => panic!("endpoint_ground.run exited: {:?}", r),
         r = run_s => panic!("endpoint_sat.run exited: {:?}", r),
     }
+}
+
+#[test]
+fn connection_id_is_reused_only_after_delayed_packets_expire() {
+    let pool_a = HeapBufferPool::new(64 * 1024);
+    let pool_b = HeapBufferPool::new(64 * 1024);
+    let endpoint_a: TestEndpoint = SrsppEndpoint::new(
+        &pool_a,
+        SRSPP_BUF,
+        sender_config(addr_a()),
+        receiver_config(addr_a()),
+        100,
+        NoStore,
+        AlwaysReachable,
+    )
+    .unwrap();
+    let endpoint_b: TestEndpoint = SrsppEndpoint::new(
+        &pool_b,
+        SRSPP_BUF,
+        sender_config(addr_b()),
+        receiver_config(addr_b()),
+        100,
+        NoStore,
+        AlwaysReachable,
+    )
+    .unwrap();
+
+    let (link_a, link_b) = MockLink::pair();
+    let delayed_packets = link_b.recv_queue.clone();
+    let receiver_reads = link_b.reads.clone();
+    let clock = AdjustableClock::new();
+    let clock_a = clock.clone();
+    let clock_b = clock.clone();
+    let mut listener = endpoint_b.listener().unwrap();
+
+    block_on(async {
+        let test = async {
+            let mut old = endpoint_a.sender(addr_b()).unwrap();
+            assert_eq!(old.connection_id(), 0);
+            old.send(b"old").await.unwrap();
+            old.send_eos().await.unwrap();
+
+            let receive_old = async {
+                let mut buffer = [0u8; 16];
+                let (_, data) = listener.recv(&mut buffer).await.unwrap();
+                assert_eq!(data, RecvKind::Data(3));
+                assert_eq!(&buffer[..3], b"old");
+                let (_, eos) = listener.recv(&mut buffer).await.unwrap();
+                assert_eq!(eos, RecvKind::Eos);
+            };
+            let ((), flushed) = futures::future::join(receive_old, old.flush()).await;
+            flushed.unwrap();
+            drop(old);
+
+            let held = endpoint_a.sender(addr_b()).unwrap();
+            assert_eq!(held.connection_id(), 1);
+
+            let reads_before = receiver_reads.get();
+            delayed_packets
+                .borrow_mut()
+                .push_back(data_packet(0, b"delayed old"));
+            wait_until(|| receiver_reads.get() > reads_before).await;
+
+            let calls_before = clock.now_calls.get();
+            clock.set_millis(100);
+            wait_until(|| clock.now_calls.get() > calls_before).await;
+
+            let mut reused = endpoint_a.sender(addr_b()).unwrap();
+            assert_eq!(reused.connection_id(), 0);
+            reused.send(b"new").await.unwrap();
+            reused.send_eos().await.unwrap();
+
+            let receive_new = async {
+                let mut buffer = [0u8; 16];
+                let (_, data) = listener.recv(&mut buffer).await.unwrap();
+                assert_eq!(data, RecvKind::Data(3));
+                assert_eq!(&buffer[..3], b"new");
+                let (_, eos) = listener.recv(&mut buffer).await.unwrap();
+                assert_eq!(eos, RecvKind::Eos);
+            };
+            let ((), flushed) = futures::future::join(receive_new, reused.flush()).await;
+            flushed.unwrap();
+
+            drop(reused);
+            drop(held);
+        };
+        let run_a = endpoint_a.run(link_a, FixedRto::new(1000), clock_a).fuse();
+        let run_b = endpoint_b.run(link_b, FixedRto::new(1000), clock_b).fuse();
+        pin_mut!(test, run_a, run_b);
+        select_biased! {
+            () = test.fuse() => {},
+            r = run_a => panic!("endpoint_a.run exited: {:?}", r),
+            r = run_b => panic!("endpoint_b.run exited: {:?}", r),
+        }
+    });
 }
