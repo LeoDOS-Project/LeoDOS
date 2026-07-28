@@ -15,9 +15,9 @@ pub use assignment::hungarian::Hungarian;
 pub use assignment::lapjv::JonkerVolgenant;
 pub use assignment::{Bounded, Solver};
 pub use cost::hop_distance;
+pub use distance::CostModel;
 pub use distance::manhattan::ManhattanCost;
 pub use distance::spacecomp::SpaceCompCost;
-pub use distance::CostModel;
 pub use leodos_protocols::network::isl::aoi::Aoi;
 
 use heapless::Vec;
@@ -42,6 +42,171 @@ pub struct Plan<const N: usize> {
     pub grid_aoi: Aoi,
     /// Estimated total job cost in microseconds.
     pub estimated_cost: u64,
+}
+
+#[cfg(any(feature = "cfs", test))]
+#[derive(Clone, Copy)]
+pub(crate) struct PlanLimits {
+    pub role_entries: usize,
+    pub outgoing_connections: usize,
+    pub incoming_connections: usize,
+    pub local_messages: usize,
+    pub input_channels: usize,
+    pub role_tasks: usize,
+}
+
+#[cfg(any(feature = "cfs", test))]
+#[derive(Default)]
+struct NodeRequirements {
+    collectors: usize,
+    mappers: usize,
+    reducers: usize,
+    outgoing_connections: usize,
+    incoming_connections: usize,
+    local_messages: usize,
+}
+
+#[cfg(any(feature = "cfs", test))]
+impl<const N: usize> Plan<N> {
+    pub(crate) fn validate_limits(
+        &self,
+        coordinator: Point,
+        limits: PlanLimits,
+    ) -> Result<(), &'static str> {
+        for point in self
+            .collectors
+            .iter()
+            .chain(self.mappers.iter())
+            .chain(core::iter::once(&self.reducer))
+            .chain(core::iter::once(&coordinator))
+        {
+            let required = self.requirements_at(*point, coordinator)?;
+            if required.collectors > limits.role_entries
+                || required.mappers > limits.role_entries
+                || required.reducers > limits.role_entries
+            {
+                return Err("plan exceeds role entry capacity");
+            }
+            if required.mappers + required.reducers > limits.input_channels {
+                return Err("plan exceeds input channel capacity");
+            }
+            if required.collectors + required.mappers + required.reducers > limits.role_tasks {
+                return Err("plan exceeds role task capacity");
+            }
+            if required.outgoing_connections > limits.outgoing_connections {
+                return Err("plan exceeds outgoing connection capacity");
+            }
+            if required.incoming_connections > limits.incoming_connections {
+                return Err("plan exceeds incoming connection capacity");
+            }
+            if required.local_messages > limits.local_messages {
+                return Err("plan requires local message capacity");
+            }
+        }
+        Ok(())
+    }
+
+    fn requirements_at(
+        &self,
+        point: Point,
+        coordinator: Point,
+    ) -> Result<NodeRequirements, &'static str> {
+        let collectors = self
+            .collectors
+            .iter()
+            .filter(|collector| **collector == point)
+            .count();
+        let mappers = self
+            .mappers
+            .iter()
+            .filter(|mapper| **mapper == point)
+            .count();
+        let reducers = usize::from(self.reducer == point);
+
+        let mut role_outputs = reducers;
+        let mut mapper_and_reducer_outputs = reducers;
+        let mut incoming_data = 0;
+        let mut local_messages = 0;
+
+        for (collector_index, collector) in self.collectors.iter().enumerate() {
+            let mapper_index = *self
+                .assignment
+                .get(collector_index)
+                .ok_or("plan has no mapper for a collector")?;
+            let mapper = *self
+                .mappers
+                .get(mapper_index)
+                .ok_or("plan identifies an unknown mapper")?;
+
+            if *collector == point && mapper != point {
+                role_outputs += 1;
+            }
+            if mapper == point && *collector != point {
+                incoming_data += 1;
+            }
+            if *collector == mapper && *collector == point {
+                local_messages = 1;
+            }
+        }
+
+        for mapper in &self.mappers {
+            if *mapper == point && self.reducer != point {
+                role_outputs += 1;
+                mapper_and_reducer_outputs += 1;
+            }
+            if self.reducer == point && *mapper != point {
+                incoming_data += 1;
+            }
+            if *mapper == self.reducer && *mapper == point {
+                local_messages = 1;
+            }
+        }
+
+        let remote_readiness = usize::from(point != coordinator && mappers + reducers > 0);
+        let remote_assignment =
+            usize::from(point == coordinator && self.has_remote_assignment(coordinator));
+        let outgoing_connections = role_outputs
+            .max(mapper_and_reducer_outputs + remote_readiness)
+            .max(mapper_and_reducer_outputs + remote_assignment);
+
+        let assignment_connections =
+            usize::from(point != coordinator) * (collectors + mappers + reducers);
+        let readiness_connections = if point == coordinator {
+            usize::from(self.reducer != coordinator)
+                + self
+                    .mappers
+                    .iter()
+                    .filter(|mapper| **mapper != coordinator)
+                    .count()
+        } else {
+            0
+        };
+        let submission_connection = usize::from(point == coordinator);
+        let incoming_connections =
+            assignment_connections + incoming_data + readiness_connections + submission_connection;
+
+        if point == coordinator && collectors + mappers + reducers > 0 {
+            local_messages = 1;
+        }
+
+        Ok(NodeRequirements {
+            collectors,
+            mappers,
+            reducers,
+            outgoing_connections,
+            incoming_connections,
+            local_messages,
+        })
+    }
+
+    fn has_remote_assignment(&self, coordinator: Point) -> bool {
+        self.reducer != coordinator
+            || self.mappers.iter().any(|mapper| *mapper != coordinator)
+            || self
+                .collectors
+                .iter()
+                .any(|collector| *collector != coordinator)
+    }
 }
 
 impl Job {
@@ -336,6 +501,118 @@ mod tests {
             assert_eq!(mappers.as_slice(), collectors.as_slice());
             assert_eq!(assignment.as_slice(), &[0, 1]);
         }
+    }
+
+    fn collocated_plan() -> Plan<4> {
+        let point = Point::new(0, 0);
+        Plan {
+            collectors: Vec::from_slice(&[point]).unwrap(),
+            mappers: Vec::from_slice(&[point]).unwrap(),
+            assignment: Vec::from_slice(&[0]).unwrap(),
+            reducer: point,
+            grid_aoi: Aoi::new(point, point),
+            estimated_cost: 0,
+        }
+    }
+
+    fn limits() -> PlanLimits {
+        PlanLimits {
+            role_entries: 1,
+            outgoing_connections: 1,
+            incoming_connections: 1,
+            local_messages: 1,
+            input_channels: 2,
+            role_tasks: 3,
+        }
+    }
+
+    #[test]
+    fn collocated_plan_fits_exact_limits() {
+        let plan = collocated_plan();
+        assert_eq!(plan.validate_limits(Point::new(0, 0), limits()), Ok(()));
+    }
+
+    #[test]
+    fn plan_rejects_insufficient_role_task_capacity() {
+        let plan = collocated_plan();
+        assert_eq!(
+            plan.validate_limits(
+                Point::new(0, 0),
+                PlanLimits {
+                    role_tasks: 2,
+                    ..limits()
+                }
+            ),
+            Err("plan exceeds role task capacity")
+        );
+    }
+
+    #[test]
+    fn plan_rejects_insufficient_input_channel_capacity() {
+        let plan = collocated_plan();
+        assert_eq!(
+            plan.validate_limits(
+                Point::new(0, 0),
+                PlanLimits {
+                    input_channels: 1,
+                    ..limits()
+                }
+            ),
+            Err("plan exceeds input channel capacity")
+        );
+    }
+
+    #[test]
+    fn plan_rejects_missing_local_message_capacity() {
+        let plan = collocated_plan();
+        assert_eq!(
+            plan.validate_limits(
+                Point::new(0, 0),
+                PlanLimits {
+                    local_messages: 0,
+                    ..limits()
+                }
+            ),
+            Err("plan requires local message capacity")
+        );
+    }
+
+    #[test]
+    fn plan_counts_remote_connections_before_assignment() {
+        let mut plan = collocated_plan();
+        plan.mappers[0] = Point::new(0, 1);
+        plan.reducer = Point::new(0, 2);
+        let coordinator = Point::new(0, 3);
+        let generous = PlanLimits {
+            role_entries: 1,
+            outgoing_connections: 2,
+            incoming_connections: 4,
+            local_messages: 1,
+            input_channels: 1,
+            role_tasks: 1,
+        };
+
+        assert_eq!(plan.validate_limits(coordinator, generous), Ok(()));
+        assert_eq!(
+            plan.validate_limits(
+                coordinator,
+                PlanLimits {
+                    incoming_connections: 2,
+                    ..generous
+                }
+            ),
+            Err("plan exceeds incoming connection capacity")
+        );
+        assert_eq!(
+            plan.validate_limits(
+                coordinator,
+                PlanLimits {
+                    outgoing_connections: 1,
+                    ..generous
+                }
+            ),
+            Err("plan exceeds outgoing connection capacity")
+        );
     }
 
     #[test]

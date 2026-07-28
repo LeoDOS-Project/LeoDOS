@@ -15,7 +15,7 @@ use leodos_libcfs::error::CfsError;
 use leodos_libcfs::join;
 use leodos_libcfs::log;
 use leodos_libcfs::runtime::scope::Scope;
-use leodos_libcfs::runtime::select_either::{select_either, Either};
+use leodos_libcfs::runtime::select_either::{Either, select_either};
 
 use crate::job::Job;
 use crate::packet::AssignCollectorPayload;
@@ -27,6 +27,7 @@ use crate::packet::Role;
 use crate::packet::RoleFailurePayload;
 use crate::packet::SpaceCompMessage;
 use crate::packet::SpaceCompMessageType;
+use crate::plan::PlanLimits;
 use crate::transport::AnySpaceCompTx;
 use crate::transport::ChannelRx;
 use crate::transport::InputChannels;
@@ -670,13 +671,24 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 address,
                                 source,
                                 &local_messages,
+                                PlanLimits {
+                                    role_entries: MAX_JOBS,
+                                    outgoing_connections: MAX_TX,
+                                    incoming_connections: MAX_STREAMS,
+                                    local_messages: MAX_MESSAGES,
+                                    input_channels: MAX_INPUT_CHANNELS,
+                                    role_tasks: MAX_ROLE_TASKS,
+                                },
                                 job_id,
                                 job,
                             )
-                            .await?;
-                            coordinators
-                                .push(state)
-                                .map_err(|_| SpaceCompError::QueueFull)
+                            .await;
+                            match state {
+                                Ok(state) => coordinators
+                                    .push(state)
+                                    .map_err(|_| SpaceCompError::QueueFull),
+                                Err(error) => Err(error),
+                            }
                         }
                     }
                     SpaceCompMessageType::AssignCollector => {

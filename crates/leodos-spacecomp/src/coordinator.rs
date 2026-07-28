@@ -9,10 +9,11 @@ use core::mem::size_of;
 use crate::job::Job;
 use crate::packet::AssignCollectorPayload;
 use crate::packet::AssignMapperPayload;
-use crate::packet::encode_reducer_assignment;
 use crate::packet::SpaceCompMessage;
 use crate::packet::SpaceCompMessageType;
+use crate::packet::encode_reducer_assignment;
 use crate::plan::Plan;
+use crate::plan::PlanLimits;
 use crate::readiness::AssignmentReadiness;
 use crate::transport::LocalMessage;
 use heapless::Vec;
@@ -78,7 +79,7 @@ pub async fn send_message<
 }
 
 /// Plans a submitted job and assigns its Reducer.
-pub async fn start<
+pub(crate) async fn start<
     S: MessageStore,
     R: Reachable,
     Rb: ReceiverBackend,
@@ -96,11 +97,14 @@ pub async fn start<
     local_addr: Address,
     result_addr: Address,
     local_messages: &RefCell<Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>>,
+    limits: PlanLimits,
     job_id: u16,
     job: Job,
 ) -> Result<CoordinatorState, SpaceCompError> {
     let geo_aoi = job.geo_aoi();
     let plan: Plan<MAX_SATELLITES> = job.plan(shell, local_point).map_err(SpaceCompError::Plan)?;
+    plan.validate_limits(local_point, limits)
+        .map_err(SpaceCompError::Plan)?;
     log!(
         "SpaceCoMP plan job={} collectors={} mappers={} reducer=({}, {})",
         job_id,
