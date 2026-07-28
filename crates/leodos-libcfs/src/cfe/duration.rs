@@ -2,6 +2,7 @@
 //! Uses 32-bit unsigned integers for seconds and nanoseconds instead of 64-bit.
 
 use crate::cfe::time::SysTime;
+use crate::cfe::time::subseconds_to_nanoseconds;
 
 /// A simple duration struct similar to `std::time::Duration`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -14,7 +15,7 @@ impl From<SysTime> for Duration {
     fn from(time: SysTime) -> Self {
         Self {
             secs: time.seconds(),
-            nanos: time.subseconds(),
+            nanos: subseconds_to_nanoseconds(time.subseconds()),
         }
     }
 }

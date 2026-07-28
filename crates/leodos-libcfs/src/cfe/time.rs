@@ -34,11 +34,15 @@ impl PartialOrd for SysTime {
 
 impl Ord for SysTime {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        use core::cmp::Ordering;
-        match unsafe { ffi::CFE_TIME_Compare(self.0, other.0) } {
-            ffi::CFE_TIME_Compare_CFE_TIME_A_LT_B => Ordering::Less,
-            ffi::CFE_TIME_Compare_CFE_TIME_A_GT_B => Ordering::Greater,
-            _ => Ordering::Equal,
+        if self.seconds() == other.seconds() {
+            return self.subseconds().cmp(&other.subseconds());
+        }
+
+        let difference = self.seconds().abs_diff(other.seconds());
+        if difference > 0x8000_0000 {
+            other.seconds().cmp(&self.seconds())
+        } else {
+            self.seconds().cmp(&other.seconds())
         }
     }
 }
@@ -61,7 +65,7 @@ impl fmt::Display for SysTime {
 
 impl From<Duration> for SysTime {
     fn from(duration: Duration) -> Self {
-        let subseconds = microseconds_to_subseconds(duration.nanos() / 1000);
+        let subseconds = nanoseconds_to_subseconds(duration.nanos());
         SysTime(ffi::CFE_TIME_SysTime_t {
             Seconds: duration.secs(),
             Subseconds: subseconds,
@@ -154,7 +158,14 @@ impl Add for SysTime {
 
     /// Adds two time values.
     fn add(self, other: Self) -> Self::Output {
-        Self(unsafe { ffi::CFE_TIME_Add(self.0, other.0) })
+        let (subseconds, carry) = self.subseconds().overflowing_add(other.subseconds());
+        Self(ffi::CFE_TIME_SysTime_t {
+            Seconds: self
+                .seconds()
+                .wrapping_add(other.seconds())
+                .wrapping_add(u32::from(carry)),
+            Subseconds: subseconds,
+        })
     }
 }
 
@@ -163,13 +174,20 @@ impl Sub for SysTime {
 
     /// Subtracts `other` from `self`.
     fn sub(self, other: Self) -> Self::Output {
-        Self(unsafe { ffi::CFE_TIME_Subtract(self.0, other.0) })
+        let (subseconds, borrow) = self.subseconds().overflowing_sub(other.subseconds());
+        Self(ffi::CFE_TIME_SysTime_t {
+            Seconds: self
+                .seconds()
+                .wrapping_sub(other.seconds())
+                .wrapping_sub(u32::from(borrow)),
+            Subseconds: subseconds,
+        })
     }
 }
 
 /// Converts a subseconds value (1/2^32 seconds) to microseconds.
 pub fn subseconds_to_microseconds(subseconds: u32) -> u32 {
-    unsafe { ffi::CFE_TIME_Sub2MicroSecs(subseconds) }
+    ((u64::from(subseconds) * 1_000_000) >> 32) as u32
 }
 
 /// Converts microseconds to a subseconds value.
@@ -177,7 +195,25 @@ pub fn subseconds_to_microseconds(subseconds: u32) -> u32 {
 /// Returns `0xFFFFFFFF` if `microseconds` exceeds 999,999
 /// (saturation).
 pub fn microseconds_to_subseconds(microseconds: u32) -> u32 {
-    unsafe { ffi::CFE_TIME_Micro2SubSecs(microseconds) }
+    if microseconds > 999_999 {
+        u32::MAX
+    } else {
+        let scaled = u64::from(microseconds) << 32;
+        scaled.div_ceil(1_000_000) as u32
+    }
+}
+
+pub(crate) fn subseconds_to_nanoseconds(subseconds: u32) -> u32 {
+    ((u64::from(subseconds) * 1_000_000_000) >> 32) as u32
+}
+
+fn nanoseconds_to_subseconds(nanoseconds: u32) -> u32 {
+    if nanoseconds > 999_999_999 {
+        u32::MAX
+    } else {
+        let scaled = u64::from(nanoseconds) << 32;
+        scaled.div_ceil(1_000_000_000) as u32
+    }
 }
 
 /// A type alias for the callback function used for time synchronization events.

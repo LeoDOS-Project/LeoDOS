@@ -860,18 +860,16 @@ fn connection_id_is_reused_only_after_delayed_packets_expire() {
             let mut old = endpoint_a.sender(addr_b()).unwrap();
             assert_eq!(old.connection_id(), 0);
             old.send(b"old").await.unwrap();
-            old.send_eos().await.unwrap();
 
-            let receive_old = async {
-                let mut buffer = [0u8; 16];
-                let (_, data) = listener.recv(&mut buffer).await.unwrap();
-                assert_eq!(data, RecvKind::Data(3));
-                assert_eq!(&buffer[..3], b"old");
-                let (_, eos) = listener.recv(&mut buffer).await.unwrap();
-                assert_eq!(eos, RecvKind::Eos);
-            };
-            let ((), flushed) = futures::future::join(receive_old, old.flush()).await;
-            flushed.unwrap();
+            let mut buffer = [0u8; 16];
+            let (_, data) = listener.recv(&mut buffer).await.unwrap();
+            assert_eq!(data, RecvKind::Data(3));
+            assert_eq!(&buffer[..3], b"old");
+
+            old.send_eos().await.unwrap();
+            let (_, eos) = listener.recv(&mut buffer).await.unwrap();
+            assert_eq!(eos, RecvKind::Eos);
+            old.flush().await.unwrap();
             drop(old);
 
             let held = endpoint_a.sender(addr_b()).unwrap();
@@ -890,18 +888,15 @@ fn connection_id_is_reused_only_after_delayed_packets_expire() {
             let mut reused = endpoint_a.sender(addr_b()).unwrap();
             assert_eq!(reused.connection_id(), 0);
             reused.send(b"new").await.unwrap();
-            reused.send_eos().await.unwrap();
 
-            let receive_new = async {
-                let mut buffer = [0u8; 16];
-                let (_, data) = listener.recv(&mut buffer).await.unwrap();
-                assert_eq!(data, RecvKind::Data(3));
-                assert_eq!(&buffer[..3], b"new");
-                let (_, eos) = listener.recv(&mut buffer).await.unwrap();
-                assert_eq!(eos, RecvKind::Eos);
-            };
-            let ((), flushed) = futures::future::join(receive_new, reused.flush()).await;
-            flushed.unwrap();
+            let (_, data) = listener.recv(&mut buffer).await.unwrap();
+            assert_eq!(data, RecvKind::Data(3));
+            assert_eq!(&buffer[..3], b"new");
+
+            reused.send_eos().await.unwrap();
+            let (_, eos) = listener.recv(&mut buffer).await.unwrap();
+            assert_eq!(eos, RecvKind::Eos);
+            reused.flush().await.unwrap();
 
             drop(reused);
             drop(held);

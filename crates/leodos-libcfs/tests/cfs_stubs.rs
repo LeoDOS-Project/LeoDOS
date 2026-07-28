@@ -13,6 +13,10 @@
 mod shims;
 mod ut;
 
+use leodos_libcfs::cfe::duration::Duration;
+use leodos_libcfs::cfe::time::SysTime;
+use leodos_libcfs::cfe::time::microseconds_to_subseconds;
+use leodos_libcfs::cfe::time::subseconds_to_microseconds;
 use leodos_libcfs::ffi;
 
 /// Smoke test: a cFE wrapper resolves through the stub link path.
@@ -45,4 +49,25 @@ fn stub_count_increments_and_resets() {
 
     ut::reset_all();
     assert_eq!(ut::stub_count(ffi::CFE_PSP_GetSpacecraftId as usize), 0);
+}
+
+#[test]
+fn system_time_arithmetic_does_not_depend_on_cfe_runtime_state() {
+    let start = SysTime::from(Duration::from_millis(900));
+    let interval = SysTime::from(Duration::from_millis(200));
+    let deadline = start + interval;
+
+    assert_eq!(deadline.seconds(), 1);
+    assert_eq!(Duration::from(deadline).millis(), 1_100);
+    assert_eq!(deadline - interval, start);
+    assert!(deadline > start);
+}
+
+#[test]
+fn cfe_subseconds_convert_without_losing_their_scale() {
+    for microseconds in [0, 1, 100_000, 500_000, 999_999] {
+        let subseconds = microseconds_to_subseconds(microseconds);
+        assert_eq!(subseconds_to_microseconds(subseconds), microseconds);
+    }
+    assert_eq!(microseconds_to_subseconds(1_000_000), u32::MAX);
 }
