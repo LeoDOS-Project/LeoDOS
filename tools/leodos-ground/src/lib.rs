@@ -22,7 +22,10 @@ use leodos_spacecomp::job::Job;
 use leodos_spacecomp::packet::RoleFailurePayload;
 use leodos_spacecomp::packet::SpaceCompMessage;
 use leodos_spacecomp::packet::SpaceCompMessageType;
+use std::collections::HashSet;
 use std::net::SocketAddr;
+use std::sync::LazyLock;
+use std::sync::Mutex;
 use std::time::Duration;
 use zerocopy::network_endian::U32;
 use zerocopy::network_endian::U64;
@@ -57,6 +60,41 @@ const POOL_OVERHEAD: usize = 1024;
 const POOL_BYTES: usize = SRSPP_BUF_SIZE + 2 * SRSPP_MTU + POOL_OVERHEAD;
 
 const RX_REASM_BUF: usize = 8192;
+
+static ACTIVE_JOB_IDS: LazyLock<ActiveJobIds> = LazyLock::new(ActiveJobIds::default);
+
+#[derive(Default)]
+struct ActiveJobIds {
+    ids: Mutex<HashSet<u16>>,
+}
+
+impl ActiveJobIds {
+    fn allocate(&self) -> Result<u16, String> {
+        let mut ids = self
+            .ids
+            .lock()
+            .map_err(|_| "active job identifiers are unavailable".to_string())?;
+        for job_id in 0..=u16::MAX {
+            if ids.insert(job_id) {
+                return Ok(job_id);
+            }
+        }
+        Err("all job identifiers are active".to_string())
+    }
+
+    fn complete(&self, job_id: u16) -> Result<(), String> {
+        self.ids
+            .lock()
+            .map_err(|_| "active job identifiers are unavailable".to_string())?
+            .remove(&job_id);
+        Ok(())
+    }
+}
+
+enum WordCountCompletion {
+    Result(Vec<(String, u32)>),
+    Failure(String),
+}
 
 #[repr(C, packed)]
 #[derive(FromBytes, IntoBytes, KnownLayout, Unaligned, Immutable, Copy, Clone)]
@@ -428,7 +466,7 @@ pub async fn wordcount_via_gateway(
         SRSPP_MTU,
     > = SrsppReceiver::accept_any_sender(receiver_config, receiver_link, SRSPP_TICKS_PER_SEC);
 
-    let job_id = 1u16;
+    let job_id = ACTIVE_JOB_IDS.allocate()?;
     let job = Job::builder()
         .geo_aoi(GeoAoi::new(
             LatLon::new(10.0, -10.0),
@@ -452,7 +490,7 @@ pub async fn wordcount_via_gateway(
         .await
         .map_err(|e| format!("send: {e}"))?;
 
-    let result: Result<Vec<(String, u32)>, String> =
+    let result: Result<WordCountCompletion, String> =
         tokio::time::timeout(Duration::from_secs(timeout_s), async {
             let flush_task = async { sender.flush().await.map_err(|e| format!("flush: {e}")) };
             let recv_task = async {
@@ -494,41 +532,46 @@ pub async fn wordcount_via_gateway(
                             let role = failure
                                 .role()
                                 .map_err(|e| format!("parse failed role: {e}"))?;
-                            return Err(format!(
+                            return Ok(WordCountCompletion::Failure(format!(
                                 "{role:?} assignment {} failed with error {}",
                                 failure.assignment_id(),
                                 failure.error_code()
-                            ));
+                            )));
                         }
                         _ => continue,
                     }
                 }
-                Ok::<Vec<(String, u32)>, String>(entries)
+                Ok::<WordCountCompletion, String>(WordCountCompletion::Result(entries))
             };
             tokio::pin!(flush_task, recv_task);
             let mut flushed = false;
-            let mut entries: Option<Vec<(String, u32)>> = None;
-            while entries.is_none() || !flushed {
+            let mut completion = None;
+            while completion.is_none() || !flushed {
                 tokio::select! {
                     r = &mut flush_task, if !flushed => {
                         r?;
                         flushed = true;
                     }
-                    r = &mut recv_task, if entries.is_none() => {
-                        entries = Some(r?);
+                    r = &mut recv_task, if completion.is_none() => {
+                        completion = Some(r?);
                     }
                 }
             }
-            Ok(entries.unwrap())
+            Ok(completion.unwrap())
         })
         .await
         .unwrap_or_else(|_| Err(format!("timed out after {timeout_s}s")));
 
-    Ok(WordCountResult {
-        job_id,
-        entries: result?,
-        rtt_ms: epoch_millis().saturating_sub(send_ms),
-    })
+    let completion = result?;
+    ACTIVE_JOB_IDS.complete(job_id)?;
+    match completion {
+        WordCountCompletion::Result(entries) => Ok(WordCountResult {
+            job_id,
+            entries,
+            rtt_ms: epoch_millis().saturating_sub(send_ms),
+        }),
+        WordCountCompletion::Failure(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
@@ -565,6 +608,17 @@ mod tests {
 
     fn target() -> Address {
         Address::Satellite(leodos_protocols::network::isl::torus::Point::new(0, 0))
+    }
+
+    #[test]
+    fn completed_job_identifier_can_be_reused() {
+        let jobs = ActiveJobIds::default();
+        let first = jobs.allocate().unwrap();
+        let second = jobs.allocate().unwrap();
+        assert_ne!(first, second);
+
+        jobs.complete(first).unwrap();
+        assert_eq!(jobs.allocate(), Ok(first));
     }
 
     #[tokio::test]

@@ -98,11 +98,12 @@ through an `Rx`.
 The appendix defines message codes, assignment identifiers, payload fields,
 network byte order, address encoding, and the scope of job identifiers.
 Assignment identifiers, readiness messages, and `RoleFailure` are implemented.
-Job-identifier lifetime and complete byte-level verification remain open.
+Ground-side job-identifier tracking and complete byte-level verification are
+implemented.
 
 - [x] Add assignment identifiers to all role assignments.
 - [x] Use the message codes specified in the appendix.
-- [ ] Enforce job-identifier uniqueness among active jobs and allow reuse after
+- [x] Enforce job-identifier uniqueness among active jobs and allow reuse after
   completion.
 - [x] Verify every fixed payload against the appendix with byte-level tests.
 

@@ -359,6 +359,9 @@ To start a job, ground-side code assigns a job identifier, selects a coordinator
 satellite, sends the job as a \code{SubmitJob} message, and waits for
 \code{JobResult} messages with the same job identifier. The job identifier is the
 correlation value that ties the submitted job to the returned result.
+Ground-side code keeps that identifier reserved until it receives the final
+result or a reported failure. Jobs submitted in the meantime receive different
+identifiers.
 
 A helper creates the \code{SubmitJob} message from the job identifier and job
 data. The important interface point is that ground-side code sends the job to a
