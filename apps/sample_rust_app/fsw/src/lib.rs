@@ -5,6 +5,8 @@ use leodos_libcfs::log;
 use leodos_libcfs::os::net::SocketAddr;
 use leodos_libcfs::os::net::UdpSocket;
 use leodos_libcfs::runtime::Runtime;
+use leodos_protocols::misc::time::cuc::CucConfig;
+use leodos_protocols::misc::time::CucTime;
 use leodos_protocols::network::cfe::tc::Telecommand;
 use leodos_protocols::network::cfe::tm::Telemetry;
 use zerocopy::IntoBytes;
@@ -51,7 +53,7 @@ pub extern "C" fn SAMPLE_RUST_AppMain() {
                 .apid(tc.apid())
                 .sequence_count(sequence_count)
                 .payload_len(response.len())
-                .time(0)
+                .time(CucTime::new(CucConfig::AGENCY_4_2, 0, 0))
                 .build()
                 .expect("Should build Telemetry packet");
 

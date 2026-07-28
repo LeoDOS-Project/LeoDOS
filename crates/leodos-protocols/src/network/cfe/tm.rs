@@ -1,5 +1,7 @@
 //! CFE-specific telemetry packet definitions and builder.
 
+use crate::misc::time::CucTime;
+use crate::misc::time::cuc::CucConfig;
 use crate::network::spp::Apid;
 use crate::network::spp::PacketType;
 use crate::network::spp::PrimaryHeader;
@@ -17,7 +19,8 @@ use zerocopy::Immutable;
 use zerocopy::IntoBytes;
 use zerocopy::KnownLayout;
 use zerocopy::Unaligned;
-use zerocopy::network_endian::U64;
+use zerocopy::network_endian::U16;
+use zerocopy::network_endian::U32;
 
 /// A zero-copy view over a complete CFE telemetry packet (headers + payload).
 /// This is the primary struct you will use to represent telemetry.
@@ -30,14 +33,13 @@ use zerocopy::network_endian::U64;
 /// | - Packet Type is always Telemetry  |         |
 /// | - Sec. Hdr. Flag is always Present |         |
 /// |                                    |         |
-/// + -- cFE Secondary Header (2 bytes)  | ------- |
+/// + -- cFE Secondary Header (6 bytes)  | ------- |
 /// |                                    |         |
 /// | Time                               | 6 bytes |
-/// | Spare                              | 4 bytes |
 /// |                                    |         |
 /// + -- User Data Field (Variable) ---- | ------- |
 /// |                                    |         |
-/// | Payload                            | 1-65534 |
+/// | Payload                            | 0-65530 |
 /// |                                    | bytes   |
 /// +------------------------------------+---------+
 /// ```
@@ -52,21 +54,13 @@ pub struct Telemetry {
     pub payload: [u8],
 }
 
-/// The CFE telemetry secondary header (6-byte time + 4-byte padding).
+/// The CFE telemetry secondary header containing a six-byte timestamp.
 #[repr(C)]
 #[derive(IntoBytes, FromBytes, Unaligned, KnownLayout, Immutable, Default, Copy, Clone, Debug)]
 pub struct TelemetrySecondaryHeader {
-    time: U64,
-    spare: [u8; 2],
+    seconds: U32,
+    subseconds: U16,
 }
-
-/// Bitmask constants for the telemetry secondary header fields.
-pub mod bitmask {
-    /// Bitmask for the time field in the telemetry secondary header.
-    pub const TIME_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
-}
-
-use bitmask::*;
 
 /// An error that can occur when building a CFE telemetry packet.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -78,8 +72,8 @@ pub enum TelemetryError {
         /// Actual buffer size provided.
         provided: usize,
     },
-    /// The time value exceeds the 6-byte CDS range.
-    InvalidTimeValue,
+    /// The timestamp does not use the cFE four-byte coarse and two-byte fine format.
+    InvalidTimeFormat,
     /// The underlying SPP builder returned an error.
     SpacePacketError(crate::network::spp::BuildError),
     /// The secondary header flag is not set to Present.
@@ -133,7 +127,7 @@ impl Telemetry {
         buffer: &'a mut [u8],
         apid: Apid,
         sequence_count: SequenceCount,
-        time: u64,
+        time: CucTime,
         payload_len: usize,
     ) -> Result<&'a mut Telemetry, TelemetryError> {
         let sp = SpacePacket::builder()
@@ -163,16 +157,22 @@ impl Telemetry {
         Ok(tm)
     }
 
-    /// 6-byte CCSDS Day Segmented (CDS) time value.
-    pub fn time(&self) -> u64 {
-        self.secondary.time.get() & TIME_MASK
+    /// Returns the six-byte CUC timestamp from the telemetry secondary header.
+    pub fn time(&self) -> CucTime {
+        CucTime::new(
+            CucConfig::AGENCY_4_2,
+            self.secondary.seconds.get(),
+            (self.secondary.subseconds.get() as u32) << 16,
+        )
     }
-    /// Sets the 6-byte time value, returning an error if out of range.
-    pub fn set_time(&mut self, time: u64) -> Result<(), TelemetryError> {
-        if time & !TIME_MASK != 0 {
-            return Err(TelemetryError::InvalidTimeValue);
+
+    /// Sets the six-byte CUC timestamp in the telemetry secondary header.
+    pub fn set_time(&mut self, time: CucTime) -> Result<(), TelemetryError> {
+        if time.config != CucConfig::AGENCY_4_2 {
+            return Err(TelemetryError::InvalidTimeFormat);
         }
-        self.secondary.time.set(time);
+        self.secondary.seconds.set(time.coarse);
+        self.secondary.subseconds.set((time.fine >> 16) as u16);
         Ok(())
     }
 
@@ -189,5 +189,47 @@ impl Telemetry {
     pub fn parse<'a>(bytes: &'a [u8]) -> Result<&'a Telemetry, TelemetryError> {
         let sp = SpacePacket::ref_from_bytes(bytes).map_err(|_| TelemetryError::PayloadMismatch)?;
         <&Telemetry>::try_from(sp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telemetry_secondary_header_is_six_bytes() {
+        assert_eq!(size_of::<TelemetrySecondaryHeader>(), 6);
+    }
+
+    #[test]
+    fn telemetry_time_uses_six_big_endian_bytes() {
+        let mut buffer = [0u8; 13];
+        let time = CucTime::new(CucConfig::AGENCY_4_2, 0x0102_0304, 0x0506_0000);
+        let telemetry = Telemetry::builder()
+            .buffer(&mut buffer)
+            .apid(Apid::new(1).unwrap())
+            .sequence_count(SequenceCount::from(2))
+            .time(time)
+            .payload_len(1)
+            .build()
+            .unwrap();
+
+        assert_eq!(telemetry.time(), time);
+        assert_eq!(&telemetry.as_bytes()[6..12], &[1, 2, 3, 4, 5, 6]);
+        assert_eq!(telemetry.payload().len(), 1);
+    }
+
+    #[test]
+    fn telemetry_rejects_a_different_time_format() {
+        let mut buffer = [0u8; 12];
+        let result = Telemetry::builder()
+            .buffer(&mut buffer)
+            .apid(Apid::new(1).unwrap())
+            .sequence_count(SequenceCount::from(2))
+            .time(CucTime::new(CucConfig::CCSDS_4_0, 0, 0))
+            .payload_len(0)
+            .build();
+
+        assert_eq!(result.unwrap_err(), TelemetryError::InvalidTimeFormat);
     }
 }

@@ -96,6 +96,9 @@ impl CucConfig {
     /// CCSDS epoch) + 2 fine bytes (~15 µs resolution).
     pub const CCSDS_4_2: Self = Self::new(TimeCodeId::CcsdsEpoch, 4, 2);
 
+    /// Four coarse bytes and two fine bytes with a mission-defined epoch.
+    pub const AGENCY_4_2: Self = Self::new(TimeCodeId::AgencyEpoch, 4, 2);
+
     /// Standard 4+0 configuration: 4 coarse bytes, no fractional.
     pub const CCSDS_4_0: Self = Self::new(TimeCodeId::CcsdsEpoch, 4, 0);
 
@@ -191,7 +194,8 @@ impl CucTime {
         let frac = seconds - coarse as f64;
         let fine_bits = config.fine_len as u32 * 8;
         let fine = if fine_bits > 0 {
-            (frac * (1u64 << fine_bits) as f64) as u32
+            let encoded = (frac * (1u64 << fine_bits) as f64) as u32;
+            encoded << (u32::BITS - fine_bits)
         } else {
             0
         };
@@ -204,12 +208,7 @@ impl CucTime {
 
     /// Converts this timestamp to a floating-point seconds value.
     pub fn to_seconds(&self) -> f64 {
-        let fine_bits = self.config.fine_len as u32 * 8;
-        let frac = if fine_bits > 0 {
-            self.fine as f64 / (1u64 << fine_bits) as f64
-        } else {
-            0.0
-        };
+        let frac = self.fine as f64 / (1u64 << u32::BITS) as f64;
         self.coarse as f64 + frac
     }
 
@@ -425,12 +424,15 @@ mod tests {
         let t = CucTime::from_seconds(config, 100.5);
 
         assert_eq!(t.coarse, 100);
-        // 0.5 * 2^16 = 32768 = 0x8000 → stored as 0x8000_0000
-        assert_eq!(t.fine, 0x8000);
+        assert_eq!(t.fine, 0x8000_0000);
 
         let secs = t.to_seconds();
         let diff = (secs - 100.5).abs();
         assert!(diff < 0.001);
+
+        let mut buf = [0u8; 6];
+        t.encode_t_field(&mut buf).unwrap();
+        assert_eq!(buf, [0, 0, 0, 100, 0x80, 0]);
     }
 
     #[test]

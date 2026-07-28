@@ -263,10 +263,9 @@ frames. It does not split one Space Packet between frames.
 ## cFE Telemetry Secondary Header
 
 cFE telemetry packets use a six-byte timestamp as their secondary header.
-`TelemetrySecondaryHeader` currently occupies ten bytes by storing the timestamp
-in an eight-byte field followed by two spare bytes.
+`TelemetrySecondaryHeader` now stores the timestamp in exactly six bytes.
 
-- [ ] Change `TelemetrySecondaryHeader` to the six-byte cFE format and update
+- [x] Change `TelemetrySecondaryHeader` to the six-byte cFE format and update
   its tests.
 
 ## Coverage Scope
