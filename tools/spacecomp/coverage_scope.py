@@ -7,14 +7,33 @@ import sys
 from collections import defaultdict
 
 
-TEST_PACKAGES = {"leodos-spacecomp", "leodos-protocols"}
-REPORT_PACKAGES = {"leodos-spacecomp", "leodos-protocols", "leodos-libcfs"}
+TEST_PACKAGES = {"leodos-spacecomp", "leodos-protocols", "router"}
+REPORT_PACKAGES = {"leodos-spacecomp", "leodos-protocols", "leodos-libcfs", "router"}
 
 SPACE_COMP_PREFIX = "crates/leodos-spacecomp/src/"
+INCLUDED_PREFIXES = {
+    SPACE_COMP_PREFIX,
+    "apps/router_udp/fsw/src/",
+    "crates/leodos-protocols/src/network/isl/routing/",
+}
 
 INCLUDED_FILES = {
     "crates/leodos-protocols/src/buffer_pool.rs",
+    "crates/leodos-protocols/src/datalink/framing/mod.rs",
+    "crates/leodos-protocols/src/datalink/framing/sdlp/aos.rs",
+    "crates/leodos-protocols/src/datalink/framing/sdlp/mod.rs",
+    "crates/leodos-protocols/src/datalink/framing/sdlp/tc.rs",
+    "crates/leodos-protocols/src/datalink/framing/sdlp/tm.rs",
     "crates/leodos-protocols/src/datalink/link/cfs/sb.rs",
+    "crates/leodos-protocols/src/datalink/link/cfs/udp.rs",
+    "crates/leodos-protocols/src/datalink/link/framed.rs",
+    "crates/leodos-protocols/src/datalink/link/tc.rs",
+    "crates/leodos-protocols/src/datalink/link/tm.rs",
+    "crates/leodos-protocols/src/datalink/security/mod.rs",
+    "crates/leodos-protocols/src/datalink/security/sdls/gcm.rs",
+    "crates/leodos-protocols/src/datalink/security/sdls/key.rs",
+    "crates/leodos-protocols/src/datalink/security/sdls/mod.rs",
+    "crates/leodos-protocols/src/datalink/security/sdls/security_header.rs",
     "crates/leodos-protocols/src/datalink/spp/mod.rs",
     "crates/leodos-protocols/src/network/isl/address.rs",
     "crates/leodos-protocols/src/network/isl/aoi.rs",
@@ -50,12 +69,17 @@ INCLUDED_FILES = {
     "crates/leodos-libcfs/src/cfe/sb/msg.rs",
     "crates/leodos-libcfs/src/cfe/sb/pipe.rs",
     "crates/leodos-libcfs/src/cfe/sb/send_buf.rs",
+    "crates/leodos-libcfs/src/cfe/tbl.rs",
     "crates/leodos-libcfs/src/cfe/time.rs",
     "crates/leodos-libcfs/src/error.rs",
     "crates/leodos-libcfs/src/log.rs",
+    "crates/leodos-libcfs/src/os/fs.rs",
+    "crates/leodos-libcfs/src/os/net.rs",
     "crates/leodos-libcfs/src/runtime/join.rs",
     "crates/leodos-libcfs/src/runtime/mod.rs",
     "crates/leodos-libcfs/src/runtime/reactor.rs",
+    "crates/leodos-libcfs/src/runtime/scope.rs",
+    "crates/leodos-libcfs/src/runtime/select_either.rs",
     "crates/leodos-libcfs/src/runtime/time.rs",
     "crates/leodos-libcfs/src/status.rs",
 }
@@ -89,7 +113,10 @@ def normalize(filename: str) -> str:
 
 
 def is_included(filename: str) -> bool:
-    return filename.startswith(SPACE_COMP_PREFIX) or filename in INCLUDED_FILES
+    return (
+        any(filename.startswith(prefix) for prefix in INCLUDED_PREFIXES)
+        or filename in INCLUDED_FILES
+    )
 
 
 def group_name(filename: str) -> str:
@@ -99,6 +126,8 @@ def group_name(filename: str) -> str:
         return "selected leodos-protocols files"
     if filename.startswith("crates/leodos-libcfs/"):
         return "selected leodos-libcfs files"
+    if filename.startswith("apps/router_udp/"):
+        return "router app"
     return "other"
 
 
@@ -157,6 +186,7 @@ def summary(path: str, show_files: bool) -> int:
         "leodos-spacecomp",
         "selected leodos-protocols files",
         "selected leodos-libcfs files",
+        "router app",
     ):
         print(group)
         for metric in ("lines", "functions", "branches"):

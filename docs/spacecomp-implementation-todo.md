@@ -156,7 +156,7 @@ SpaceCoMP reserves. `start()` uses the documented defaults, while
 `start_with_limits()` accepts the capacities selected by a mission.
 
 - [x] Expose every SpaceCoMP and SRSPP capacity as mission configuration.
-- [ ] Reject a job plan before assignment when it would exceed the limits of a
+- [x] Reject a job plan before assignment when it would exceed the limits of a
   satellite selected for that job.
 
 ## Packed Receiver Retention
@@ -277,7 +277,7 @@ The coverage section says that the evaluation includes the LeoDOS protocol and
 cFS code used by SpaceCoMP. The current coverage filter omits routing, the
 router app, transfer-frame processing, and SDLS.
 
-- [ ] Include every protocol and cFS path used by the intended SpaceCoMP
+- [x] Include every protocol and cFS path used by the intended SpaceCoMP
   communication stack.
 - [ ] Regenerate the report after the implementation-alignment work is complete.
 
@@ -286,7 +286,7 @@ router app, transfer-frame processing, and SDLS.
 The implementation changes are complete only when the WordCount demo still
 runs from job submission through result delivery.
 
-- [ ] Run `make spacecomp-wordcount-smoke` after the implementation-alignment
+- [x] Run `make spacecomp-wordcount-smoke` after the implementation-alignment
   work is complete.
-- [ ] Verify that the Collectors, Mappers, and Reducer finish and that the
+- [x] Verify that the Collectors, Mappers, and Reducer finish and that the
   expected result returns to ground.
