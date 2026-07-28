@@ -268,7 +268,7 @@ pub async fn ping_via_gateway(
         .build();
     let mut receiver: SrsppReceiver<
         _,
-        ReceiverMachine<SRSPP_WIN, SRSPP_BUF_SIZE, RX_REASM_BUF>,
+        ReceiverMachine<SRSPP_WIN, SRSPP_MTU, SRSPP_BUF_SIZE, RX_REASM_BUF>,
         SRSPP_MTU,
     > = SrsppReceiver::new(receiver_config, target, receiver_link, SRSPP_TICKS_PER_SEC);
 
@@ -424,7 +424,7 @@ pub async fn wordcount_via_gateway(
         .build();
     let mut receiver: SrsppReceiver<
         _,
-        ReceiverMachine<SRSPP_WIN, SRSPP_BUF_SIZE, RX_REASM_BUF>,
+        ReceiverMachine<SRSPP_WIN, SRSPP_MTU, SRSPP_BUF_SIZE, RX_REASM_BUF>,
         SRSPP_MTU,
     > = SrsppReceiver::accept_any_sender(receiver_config, receiver_link, SRSPP_TICKS_PER_SEC);
 

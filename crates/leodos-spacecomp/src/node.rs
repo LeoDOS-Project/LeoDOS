@@ -64,10 +64,16 @@ use crate::SpaceCompError;
 pub type Listener<
     'a,
     const WIN: usize = 8,
+    const MAX_PAYLOAD: usize = 512,
     const BUF: usize = 4096,
     const RX_BUF: usize = 8192,
     const MAX_STREAMS: usize = 4,
-> = EndpointListener<'a, CfsError, ReceiverMachine<WIN, BUF, RX_BUF>, MAX_STREAMS>;
+> = EndpointListener<
+    'a,
+    CfsError,
+    ReceiverMachine<WIN, MAX_PAYLOAD, BUF, RX_BUF>,
+    MAX_STREAMS,
+>;
 
 /// Sender handle alias used by SpaceCoMP role functions.
 pub type Sender<
@@ -349,7 +355,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             MemPool,
             S,
             R,
-            ReceiverMachine<WIN, BUF, RX_BUF>,
+            ReceiverMachine<WIN, MTU, BUF, RX_BUF>,
             WIN,
             MTU,
             MAX_TX,

@@ -89,7 +89,12 @@ async fn receiver_returns_ack_to_the_sender_of_the_first_packet() {
         .build();
     let mut receiver: SrsppReceiver<
         _,
-        ReceiverMachine<WINDOW_SIZE, RECEIVE_BUFFER_SIZE, MAXIMUM_MESSAGE_SIZE>,
+        ReceiverMachine<
+            WINDOW_SIZE,
+            MAXIMUM_PACKET_SIZE,
+            RECEIVE_BUFFER_SIZE,
+            MAXIMUM_MESSAGE_SIZE,
+        >,
         MAXIMUM_PACKET_SIZE,
     > = SrsppReceiver::accept_any_sender(config, link, TICKS_PER_SECOND);
 

@@ -168,7 +168,7 @@ the payload of the acknowledged packet.
 
 - [x] Preserve every out-of-order payload until it has been appended to the
   reassembly buffer.
-- [ ] Derive temporary storage capacity from the receive window and maximum
+- [x] Derive temporary storage capacity from the receive window and maximum
   packet payload.
 - [x] Add a test with two missing packets, where a saved payload must survive
   the arrival of a later out-of-order packet.

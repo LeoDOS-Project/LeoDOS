@@ -157,7 +157,7 @@ pub struct SrsppEndpoint<
     P: BufferPool + 'pool,
     S: MessageStore = NoStore,
     Re: Reachable = AlwaysReachable,
-    Rb: ReceiverBackend = ReceiverMachine<8, 4096, 8192>,
+    Rb: ReceiverBackend = ReceiverMachine<8, 512, 4096, 8192>,
     const WIN: usize = 8,
     const MTU: usize = 512,
     const MAX_TX: usize = 4,

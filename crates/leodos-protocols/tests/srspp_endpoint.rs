@@ -165,8 +165,8 @@ fn receiver_config(local: Address) -> ReceiverConfig {
 // `[u8; N]`, so generous defaults like 4 KB / 8 KB × MAX_STREAMS would
 // overflow the stack once two endpoints sit there. Tiny buffers are
 // fine for these tests — payloads are dozens of bytes at most.
+const TEST_REORDER_BUF: usize = (WIN - 1) * MTU;
 const TEST_REASM: usize = 256;
-const TEST_MSG_BUF: usize = 256;
 
 type TestEndpoint<'pool> = SrsppEndpoint<
     'pool,
@@ -174,7 +174,7 @@ type TestEndpoint<'pool> = SrsppEndpoint<
     HeapBufferPool,
     NoStore,
     AlwaysReachable,
-    ReceiverMachine<WIN, TEST_REASM, TEST_MSG_BUF>,
+    ReceiverMachine<WIN, MTU, TEST_REORDER_BUF, TEST_REASM>,
     WIN,
     MTU,
     MAX_TX,

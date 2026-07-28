@@ -117,8 +117,11 @@ async fn srspp_one_way_delivery() {
         SRSPP_BUF,
     )
     .unwrap();
-    let mut receiver: SrsppReceiver<_, ReceiverMachine<SRSPP_WIN, SRSPP_BUF, SRSPP_REASM>, SRSPP_MTU> =
-        SrsppReceiver::new(receiver_config(SAT_B), SAT_A, link_b, TICKS_PER_SEC);
+    let mut receiver: SrsppReceiver<
+        _,
+        ReceiverMachine<SRSPP_WIN, SRSPP_MTU, SRSPP_BUF, SRSPP_REASM>,
+        SRSPP_MTU,
+    > = SrsppReceiver::new(receiver_config(SAT_B), SAT_A, link_b, TICKS_PER_SEC);
 
     let message = b"Hello, srspp!";
 
@@ -157,7 +160,7 @@ async fn message_larger_than_the_sender_window_is_delivered() {
         BUF,
     )
     .unwrap();
-    let mut receiver: SrsppReceiver<_, ReceiverMachine<WIN, BUF, SRSPP_REASM>, MTU> =
+    let mut receiver: SrsppReceiver<_, ReceiverMachine<WIN, MTU, BUF, SRSPP_REASM>, MTU> =
         SrsppReceiver::new(receiver_config(SAT_B), SAT_A, link_b, TICKS_PER_SEC);
     let message = vec![0xA5; 250];
 
@@ -192,7 +195,7 @@ async fn end_of_stream_waits_for_earlier_data_and_duplicates_are_acknowledged() 
     let acknowledgments = link_b.send_queue.clone();
     let mut receiver: SrsppReceiver<
         _,
-        ReceiverMachine<SRSPP_WIN, SRSPP_BUF, SRSPP_REASM>,
+        ReceiverMachine<SRSPP_WIN, SRSPP_MTU, SRSPP_BUF, SRSPP_REASM>,
         SRSPP_MTU,
     > = SrsppReceiver::new(receiver_config(SAT_B), SAT_A, link_b, TICKS_PER_SEC);
 
@@ -252,7 +255,7 @@ async fn end_of_stream_is_processed_when_the_sequence_count_wraps() {
     let acknowledgments = link_b.send_queue.clone();
     let mut receiver: SrsppReceiver<
         _,
-        ReceiverMachine<SRSPP_WIN, SRSPP_BUF, SRSPP_REASM>,
+        ReceiverMachine<SRSPP_WIN, SRSPP_MTU, SRSPP_BUF, SRSPP_REASM>,
         SRSPP_MTU,
     > = SrsppReceiver::new(receiver_config(SAT_B), SAT_A, link_b, TICKS_PER_SEC);
     let mut packet_buffer = [0u8; SRSPP_MTU];
@@ -347,11 +350,17 @@ async fn srspp_request_reply_roundtrip() {
         SRSPP_BUF,
     )
     .unwrap();
-    let mut a_recv: SrsppReceiver<_, ReceiverMachine<SRSPP_WIN, SRSPP_BUF, SRSPP_REASM>, SRSPP_MTU> =
-        SrsppReceiver::new(receiver_config(SAT_A), SAT_B, rep_a, TICKS_PER_SEC);
+    let mut a_recv: SrsppReceiver<
+        _,
+        ReceiverMachine<SRSPP_WIN, SRSPP_MTU, SRSPP_BUF, SRSPP_REASM>,
+        SRSPP_MTU,
+    > = SrsppReceiver::new(receiver_config(SAT_A), SAT_B, rep_a, TICKS_PER_SEC);
 
-    let mut b_recv: SrsppReceiver<_, ReceiverMachine<SRSPP_WIN, SRSPP_BUF, SRSPP_REASM>, SRSPP_MTU> =
-        SrsppReceiver::new(receiver_config(SAT_B), SAT_A, req_b, TICKS_PER_SEC);
+    let mut b_recv: SrsppReceiver<
+        _,
+        ReceiverMachine<SRSPP_WIN, SRSPP_MTU, SRSPP_BUF, SRSPP_REASM>,
+        SRSPP_MTU,
+    > = SrsppReceiver::new(receiver_config(SAT_B), SAT_A, req_b, TICKS_PER_SEC);
     let mut b_send: SrsppSender<_, _, _, SRSPP_WIN, SRSPP_MTU> = SrsppSender::new(
         sender_config(SAT_B),
         rep_b,
@@ -438,7 +447,7 @@ async fn dtn_reachable_target_sends_immediately() {
         SrsppDtnSender::new(inner, ToggleReachable(toggle.clone()), SAT_A, 16);
     let mut receiver: SrsppReceiver<
         _,
-        ReceiverMachine<SRSPP_WIN, SRSPP_BUF, SRSPP_REASM>,
+        ReceiverMachine<SRSPP_WIN, SRSPP_MTU, SRSPP_BUF, SRSPP_REASM>,
         SRSPP_MTU,
     > = SrsppReceiver::new(receiver_config(SAT_B), SAT_A, link_b, TICKS_PER_SEC);
 
@@ -509,7 +518,7 @@ async fn dtn_drains_on_reachability_change() {
         SrsppDtnSender::new(inner, ToggleReachable(toggle.clone()), SAT_A, 16);
     let mut receiver: SrsppReceiver<
         _,
-        ReceiverMachine<SRSPP_WIN, SRSPP_BUF, SRSPP_REASM>,
+        ReceiverMachine<SRSPP_WIN, SRSPP_MTU, SRSPP_BUF, SRSPP_REASM>,
         SRSPP_MTU,
     > = SrsppReceiver::new(receiver_config(SAT_B), SAT_A, link_b, TICKS_PER_SEC);
 

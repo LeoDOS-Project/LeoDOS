@@ -33,9 +33,15 @@ struct SlotMeta {
 /// Static memory: `BUF` (reorder slab) + `REASM` (reassembly).
 ///
 /// * `WIN` — receive window (number of indexed slots)
+/// * `MAX_PAYLOAD` — maximum payload size of one packet
 /// * `BUF` — bump slab capacity in bytes
 /// * `REASM` — reassembly buffer size
-pub struct PackedReceiver<const WIN: usize, const BUF: usize, const REASM: usize> {
+pub struct PackedReceiver<
+    const WIN: usize,
+    const MAX_PAYLOAD: usize,
+    const BUF: usize,
+    const REASM: usize,
+> {
     /// Sequence tracking state.
     base: ReceiverBase,
     /// Bitset tracking which window slots hold buffered segments.
@@ -54,11 +60,17 @@ pub struct PackedReceiver<const WIN: usize, const BUF: usize, const REASM: usize
     complete_message_len: Option<usize>,
 }
 
-impl<const WIN: usize, const BUF: usize, const REASM: usize> ReceiverBackend
-    for PackedReceiver<WIN, BUF, REASM>
+impl<const WIN: usize, const MAX_PAYLOAD: usize, const BUF: usize, const REASM: usize> ReceiverBackend
+    for PackedReceiver<WIN, MAX_PAYLOAD, BUF, REASM>
 {
     fn new() -> Self {
         const { assert_valid_window_size::<WIN>() };
+        const {
+            assert!(
+                BUF >= required_out_of_order_capacity(WIN, MAX_PAYLOAD),
+                "PackedReceiver storage must hold WIN - 1 maximum-size payloads"
+            )
+        };
         Self {
             base: ReceiverBase::new(),
             occupied: Bitset::new(),
@@ -77,6 +89,9 @@ impl<const WIN: usize, const BUF: usize, const REASM: usize> ReceiverBackend
         flags: SequenceFlag,
         payload: &[u8],
     ) -> Result<DataOutcome, ReceiverError> {
+        if payload.len() > MAX_PAYLOAD {
+            return Err(ReceiverError::PacketTooLarge);
+        }
         let distance = self.base.distance(seq);
         let seq_before = self.base.expected_seq_raw();
 
@@ -159,7 +174,9 @@ impl<const WIN: usize, const BUF: usize, const REASM: usize> ReceiverBackend
     }
 }
 
-impl<const WIN: usize, const BUF: usize, const REASM: usize> PackedReceiver<WIN, BUF, REASM> {
+impl<const WIN: usize, const MAX_PAYLOAD: usize, const BUF: usize, const REASM: usize>
+    PackedReceiver<WIN, MAX_PAYLOAD, BUF, REASM>
+{
     /// Maximum forward distance accepted for out-of-order packets.
     const MAX_AHEAD: u16 = WIN as u16;
 
@@ -248,4 +265,14 @@ impl<const WIN: usize, const BUF: usize, const REASM: usize> PackedReceiver<WIN,
         }
         Ok(())
     }
+}
+
+/// Minimum storage needed to retain every packet that may arrive after a gap.
+pub const fn required_out_of_order_capacity(
+    window_size: usize,
+    maximum_packet_payload: usize,
+) -> usize {
+    window_size
+        .saturating_sub(1)
+        .saturating_mul(maximum_packet_payload)
 }

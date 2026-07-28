@@ -136,7 +136,7 @@ async fn run() -> Result<(), CfsError> {
         _,
         NoStore,
         AlwaysReachable,
-        ReceiverMachine<8, 4096, 8192>,
+        ReceiverMachine<8, 512, 4096, 8192>,
         8,
         512,
         4,

@@ -72,6 +72,9 @@ pub enum ReceiverError {
     /// Reorder buffer full.
     #[error("Reorder buffer full")]
     BufferFull,
+    /// Packet payload exceeds the configured maximum.
+    #[error("Packet payload exceeds the configured maximum")]
+    PacketTooLarge,
     /// Message too large for reassembly buffer.
     #[error("Message too large for reassembly buffer")]
     MessageTooLarge,
@@ -100,10 +103,15 @@ pub struct ReceiverConfig {
 /// Default receiver backend (alias for [`PackedReceiver`]).
 ///
 /// * `WIN` — maximum number of out-of-order packets to buffer
+/// * `MAX_PAYLOAD` — maximum payload size of one packet
 /// * `BUF` — reorder slab capacity in bytes
 /// * `REASM` — maximum reassembled message size
-pub type ReceiverMachine<const WIN: usize, const BUF: usize, const REASM: usize> =
-    PackedReceiver<WIN, BUF, REASM>;
+pub type ReceiverMachine<
+    const WIN: usize,
+    const MAX_PAYLOAD: usize,
+    const BUF: usize,
+    const REASM: usize,
+> = PackedReceiver<WIN, MAX_PAYLOAD, BUF, REASM>;
 
 /// ACK and timer state, driven by `DataOutcome`/`GapOutcome` from a backend.
 pub struct AckState {
@@ -598,7 +606,7 @@ mod tests {
         };
     }
 
-    backend_tests!(packed, PackedReceiver<8, 4096, 8192>);
+    backend_tests!(packed, PackedReceiver<8, 512, 4096, 8192>);
     backend_tests!(fast, FastReceiver<8, 512, 8192, 4096>);
     backend_tests!(lite, LiteReceiver<4096, 8, 512>);
 
@@ -607,15 +615,17 @@ mod tests {
         use super::*;
         #[test]
         fn segmented_message() {
-            test_segmented_message::<PackedReceiver<8, 4096, 8192>>()
+            test_segmented_message::<PackedReceiver<8, 512, 4096, 8192>>()
         }
         #[test]
         fn progress_timeout_discards_partial() {
-            test_progress_timeout_discards_partial::<PackedReceiver<8, 4096, 8192>>()
+            test_progress_timeout_discards_partial::<PackedReceiver<8, 512, 4096, 8192>>()
         }
         #[test]
         fn later_segmented_message_is_retained() {
-            test_segmented_message_waits_for_previous_consumption::<PackedReceiver<8, 4096, 8192>>()
+            test_segmented_message_waits_for_previous_consumption::<
+                PackedReceiver<8, 512, 4096, 8192>,
+            >()
         }
     }
     mod fast_segmented {
@@ -639,7 +649,7 @@ mod tests {
 
     #[test]
     fn test_receiver_machine_alias() {
-        let mut rx: ReceiverMachine<8, 4096, 8192> = ReceiverMachine::new();
+        let mut rx: ReceiverMachine<8, 512, 4096, 8192> = ReceiverMachine::new();
         rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[42])
             .unwrap();
         consume_and_compare(&mut rx, &[42]);
@@ -688,7 +698,7 @@ mod tests {
 
     #[test]
     fn packed_receiver_slab_reset() {
-        let mut rx: PackedReceiver<8, 128, 8192> = PackedReceiver::new();
+        let mut rx: PackedReceiver<8, 64, 448, 8192> = PackedReceiver::new();
 
         let big = [0xAA; 60];
         rx.handle_data(SequenceCount::from(1), SequenceFlag::Unsegmented, &big)
@@ -707,7 +717,7 @@ mod tests {
 
     #[test]
     fn packed_receiver_retains_out_of_order_payload_across_later_gap() {
-        let mut rx: PackedReceiver<4, 16, 16> = PackedReceiver::new();
+        let mut rx: PackedReceiver<4, 4, 16, 16> = PackedReceiver::new();
         let mut ack_state = AckState::new(&make_config(), test_remote_address());
 
         let outcome = rx
@@ -727,6 +737,24 @@ mod tests {
             .unwrap();
 
         consume_and_compare(&mut rx, b"ABCD");
+    }
+
+    #[test]
+    fn packed_receiver_storage_covers_every_out_of_order_packet() {
+        assert_eq!(
+            reassembly::packed::required_out_of_order_capacity(8, 512),
+            3584
+        );
+
+        let mut receiver: PackedReceiver<4, 4, 16, 16> = PackedReceiver::new();
+        assert_eq!(
+            receiver.handle_data(
+                SequenceCount::from(0),
+                SequenceFlag::Unsegmented,
+                &[0; 5],
+            ),
+            Err(ReceiverError::PacketTooLarge)
+        );
     }
 
     #[test]
@@ -758,7 +786,7 @@ mod tests {
             sender.mark_transmitted(SequenceCount::from(seq));
         }
 
-        let mut receiver: PackedReceiver<16, 64, 64> = PackedReceiver::new();
+        let mut receiver: PackedReceiver<16, 4, 64, 64> = PackedReceiver::new();
         let mut ack_state = AckState::new(&make_config(), test_remote_address());
         let mut latest_ack = None;
 
