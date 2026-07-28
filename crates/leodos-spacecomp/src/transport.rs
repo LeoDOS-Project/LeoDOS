@@ -30,8 +30,6 @@ use crate::SpaceCompError;
 pub trait Tx {
     /// Sends a data chunk to the next stage.
     async fn send(&mut self, data: &[u8]) -> Result<(), SpaceCompError>;
-    /// Returns the partition/collector ID for this role.
-    fn partition_id(&self) -> u8;
     /// Returns a batched writer for fixed-size records.
     fn batched<'a, 'b, T: IntoBytes + Immutable>(
         &'a mut self,
@@ -47,9 +45,6 @@ pub trait Tx {
 impl<T: Tx> Tx for &mut T {
     async fn send(&mut self, data: &[u8]) -> Result<(), SpaceCompError> {
         T::send(self, data).await
-    }
-    fn partition_id(&self) -> u8 {
-        T::partition_id(self)
     }
 }
 
@@ -103,7 +98,6 @@ pub struct SpaceCompTx<
 > {
     tx: EndpointSender<'a, 'pool, CfsError, P, S, R, WIN, MTU>,
     job_id: u16,
-    partition_id: u8,
     data_type: SpaceCompMessageType,
     buf: [u8; 512],
 }
@@ -123,13 +117,11 @@ impl<
     pub fn new(
         tx: EndpointSender<'a, 'pool, CfsError, P, S, R, WIN, MTU>,
         job_id: u16,
-        partition_id: u8,
         data_type: SpaceCompMessageType,
     ) -> Self {
         Self {
             tx,
             job_id,
-            partition_id,
             data_type,
             buf: [0u8; 512],
         }
@@ -199,10 +191,6 @@ impl<
         self.tx.send(m.as_bytes()).await?;
         Ok(())
     }
-
-    fn partition_id(&self) -> u8 {
-        self.partition_id
-    }
 }
 
 /// Complete SpaceCoMP message queued for local in-process delivery.
@@ -241,7 +229,6 @@ pub struct LocalSpaceCompTx<
     channels: &'a RefCell<InputChannels<MAX_CHANNELS, MAX_MESSAGES, N>>,
     job_id: u16,
     target_role: InputRole,
-    partition_id: u8,
 }
 
 impl<'a, const MAX_CHANNELS: usize, const MAX_MESSAGES: usize, const N: usize>
@@ -251,13 +238,11 @@ impl<'a, const MAX_CHANNELS: usize, const MAX_MESSAGES: usize, const N: usize>
         channels: &'a RefCell<InputChannels<MAX_CHANNELS, MAX_MESSAGES, N>>,
         job_id: u16,
         target_role: InputRole,
-        partition_id: u8,
     ) -> Self {
         Self {
             channels,
             job_id,
             target_role,
-            partition_id,
         }
     }
 
@@ -309,10 +294,6 @@ impl<const MAX_CHANNELS: usize, const MAX_MESSAGES: usize, const N: usize> Tx
             }
         })
         .await
-    }
-
-    fn partition_id(&self) -> u8 {
-        self.partition_id
     }
 }
 
@@ -397,13 +378,6 @@ impl<
         match self {
             Self::Remote(tx) => tx.send(data).await,
             Self::Local(tx) => tx.send(data).await,
-        }
-    }
-
-    fn partition_id(&self) -> u8 {
-        match self {
-            Self::Remote(tx) => tx.partition_id(),
-            Self::Local(tx) => tx.partition_id(),
         }
     }
 }
@@ -767,9 +741,7 @@ mod tests {
         futures::executor::block_on(async {
             let channels = RefCell::new(InputChannels::<2, 4, 8>::new());
             channels.borrow_mut().open(7, InputRole::Mapper, 1).unwrap();
-            let mut tx = LocalSpaceCompTx::new(&channels, 7, InputRole::Mapper, 2);
-
-            assert_eq!(tx.partition_id(), 2);
+            let mut tx = LocalSpaceCompTx::new(&channels, 7, InputRole::Mapper);
             tx.send(b"abc").await.unwrap();
             tx.finish().unwrap();
 
@@ -788,7 +760,7 @@ mod tests {
             .borrow_mut()
             .open(3, InputRole::Reducer, 1)
             .unwrap();
-        let mut tx = LocalSpaceCompTx::new(&channels, 3, InputRole::Reducer, 0);
+        let mut tx = LocalSpaceCompTx::new(&channels, 3, InputRole::Reducer);
         futures::executor::block_on(tx.send(b"first")).unwrap();
 
         let mut second = core::pin::pin!(tx.send(b"next"));

@@ -23,6 +23,7 @@ use leodos_protocols::transport::srspp::dtn::NoStore;
 use leodos_spacecomp::node::SpaceComp;
 use leodos_spacecomp::transport::Rx;
 use leodos_spacecomp::transport::Tx;
+use leodos_spacecomp::CollectAssignment;
 use leodos_spacecomp::SpaceCompConfig;
 use leodos_spacecomp::SpaceCompError;
 use leodos_spacecomp::SpaceCompNode;
@@ -133,7 +134,11 @@ impl SpaceComp for WildfireApp {
         Ok(())
     }
 
-    async fn collect(&self, mut tx: impl Tx) -> Result<(), SpaceCompError> {
+    async fn collect(
+        &self,
+        _assignment: CollectAssignment,
+        mut tx: impl Tx,
+    ) -> Result<(), SpaceCompError> {
         static MWIR: TaskLocalCell<[f32; MAX_PIXELS]> = TaskLocalCell::new([0.0; MAX_PIXELS]);
         static LWIR: TaskLocalCell<[f32; MAX_PIXELS]> = TaskLocalCell::new([0.0; MAX_PIXELS]);
         let mut buf = [0u8; 8192];

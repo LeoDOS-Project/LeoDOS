@@ -8,6 +8,7 @@ use leodos_protocols::network::spp::Apid;
 use leodos_spacecomp::node::SpaceComp;
 use leodos_spacecomp::transport::Rx;
 use leodos_spacecomp::transport::Tx;
+use leodos_spacecomp::CollectAssignment;
 use leodos_spacecomp::SpaceCompConfig;
 use leodos_spacecomp::SpaceCompError;
 use leodos_spacecomp::SpaceCompNode;
@@ -119,8 +120,12 @@ mod tests {
 struct WordCount2;
 
 impl SpaceComp for WordCount2 {
-    async fn collect(&self, mut tx: impl Tx) -> Result<(), SpaceCompError> {
-        let partition = partition_text(tx.partition_id());
+    async fn collect(
+        &self,
+        assignment: CollectAssignment,
+        mut tx: impl Tx,
+    ) -> Result<(), SpaceCompError> {
+        let partition = partition_text(assignment.partition_id());
         let mut chunks = 0usize;
         for chunk in partition.chunks(MAX_CHUNK) {
             tx.send(chunk).await?;
@@ -128,7 +133,7 @@ impl SpaceComp for WordCount2 {
         }
         log!(
             "WordCount collect partition={} bytes={} chunks={}",
-            tx.partition_id(),
+            assignment.partition_id(),
             partition.len(),
             chunks
         )?;

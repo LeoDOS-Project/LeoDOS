@@ -10,7 +10,7 @@
 //! struct MyApp;
 //!
 //! impl SpaceComp for MyApp {
-//!     async fn collect(&self, tx: impl Tx) { ... }
+//!     async fn collect(&self, assignment: CollectAssignment, tx: impl Tx) { ... }
 //!     async fn map(&self, rx: impl Rx, tx: impl Tx) { ... }
 //!     async fn reduce(&self, rx: impl Rx, tx: impl Tx) { ... }
 //! }
@@ -49,6 +49,8 @@ pub mod transport;
 pub use config::SpaceCompConfig;
 #[cfg(feature = "cfs")]
 pub use error::SpaceCompError;
+#[cfg(feature = "cfs")]
+pub use node::CollectAssignment;
 #[cfg(feature = "cfs")]
 pub use node::SpaceComp;
 #[cfg(feature = "cfs")]

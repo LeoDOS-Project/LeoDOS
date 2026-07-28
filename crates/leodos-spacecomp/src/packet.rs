@@ -7,6 +7,7 @@ use bon::bon;
 use core::mem::size_of;
 
 use zerocopy::network_endian::U16;
+use zerocopy::network_endian::U32;
 use zerocopy::FromBytes;
 use zerocopy::Immutable;
 use zerocopy::IntoBytes;
@@ -15,6 +16,8 @@ use zerocopy::Unaligned;
 
 use leodos_protocols::network::isl::address::Address;
 use leodos_protocols::network::isl::address::RawAddress;
+use leodos_protocols::network::isl::geo::GeoAoi;
+use leodos_protocols::network::isl::geo::LatLon;
 
 /// Payload for [`SpaceCompMessageType::SubmitJob`].
 pub type SubmitJobPayload = crate::job::Job;
@@ -276,17 +279,30 @@ pub struct AssignCollectorPayload {
     mapper_addr: RawAddress,
     assignment_id: u8,
     partition_id: u8,
+    upper_left_lat: U32,
+    upper_left_lon: U32,
+    lower_right_lat: U32,
+    lower_right_lon: U32,
 }
 
 #[bon]
 impl AssignCollectorPayload {
     #[builder]
     /// Creates a new collector assignment payload.
-    pub fn new(mapper_addr: impl Into<Address>, assignment_id: u8, partition_id: u8) -> Self {
+    pub fn new(
+        mapper_addr: impl Into<Address>,
+        assignment_id: u8,
+        partition_id: u8,
+        geo_aoi: GeoAoi,
+    ) -> Self {
         Self {
             mapper_addr: RawAddress::from(mapper_addr.into()),
             assignment_id,
             partition_id,
+            upper_left_lat: U32::new(geo_aoi.upper_left.lat_deg.to_bits()),
+            upper_left_lon: U32::new(geo_aoi.upper_left.lon_deg.to_bits()),
+            lower_right_lat: U32::new(geo_aoi.lower_right.lat_deg.to_bits()),
+            lower_right_lon: U32::new(geo_aoi.lower_right.lon_deg.to_bits()),
         }
     }
 
@@ -301,6 +317,20 @@ impl AssignCollectorPayload {
     /// Returns the partition index assigned to this collector.
     pub fn partition_id(&self) -> u8 {
         self.partition_id
+    }
+
+    /// Returns the geographic area from which the collector acquires data.
+    pub fn geo_aoi(&self) -> GeoAoi {
+        GeoAoi::new(
+            LatLon::new(
+                f32::from_bits(self.upper_left_lat.get()),
+                f32::from_bits(self.upper_left_lon.get()),
+            ),
+            LatLon::new(
+                f32::from_bits(self.lower_right_lat.get()),
+                f32::from_bits(self.lower_right_lon.get()),
+            ),
+        )
     }
 }
 
@@ -599,6 +629,10 @@ mod tests {
             .mapper_addr(Address::satellite(1, 5))
             .assignment_id(2)
             .partition_id(3)
+            .geo_aoi(GeoAoi::new(
+                LatLon::new(10.0, 20.0),
+                LatLon::new(-10.0, 30.0),
+            ))
             .build();
         buf[SpaceCompMessage::HEADER_SIZE..total].copy_from_slice(assign.as_bytes());
 
@@ -613,6 +647,29 @@ mod tests {
             AssignCollectorPayload::read_from_bytes(&msg.payload()[..payload_len]).unwrap();
         assert_eq!(parsed_payload.assignment_id(), 2);
         assert_eq!(parsed_payload.partition_id(), 3);
+        let aoi = parsed_payload.geo_aoi();
+        assert_eq!(aoi.upper_left.lat_deg, 10.0);
+        assert_eq!(aoi.upper_left.lon_deg, 20.0);
+        assert_eq!(aoi.lower_right.lat_deg, -10.0);
+        assert_eq!(aoi.lower_right.lon_deg, 30.0);
+    }
+
+    #[test]
+    fn collector_assignment_preserves_a_longitude_wrapping_aoi() {
+        let payload = AssignCollectorPayload::builder()
+            .mapper_addr(Address::satellite(0, 0))
+            .assignment_id(0)
+            .partition_id(0)
+            .geo_aoi(GeoAoi::new(
+                LatLon::new(20.0, 170.0),
+                LatLon::new(-20.0, -160.0),
+            ))
+            .build();
+
+        let aoi = payload.geo_aoi();
+        assert!(aoi.contains(LatLon::new(0.0, 175.0)));
+        assert!(aoi.contains(LatLon::new(0.0, -170.0)));
+        assert!(!aoi.contains(LatLon::new(0.0, 0.0)));
     }
 
     #[test]
@@ -638,10 +695,7 @@ mod tests {
     #[test]
     fn job_payload_matches_the_documented_layout() {
         let job = crate::job::Job::builder()
-            .geo_aoi(GeoAoi::new(
-                LatLon::new(1.0, 2.0),
-                LatLon::new(-1.0, -2.0),
-            ))
+            .geo_aoi(GeoAoi::new(LatLon::new(1.0, 2.0), LatLon::new(-1.0, -2.0)))
             .data_volume_bytes(0x0102_0304_0506_0708)
             .map_processing_factor(1.0)
             .reduce_processing_factor(2.0)
@@ -675,8 +729,18 @@ mod tests {
             .mapper_addr(Address::satellite(1, 5))
             .assignment_id(7)
             .partition_id(9)
+            .geo_aoi(GeoAoi::new(LatLon::new(1.0, 2.0), LatLon::new(-1.0, -2.0)))
             .build();
-        assert_eq!(collector.as_bytes(), &[2, 5, 7, 9]);
+        assert_eq!(
+            collector.as_bytes(),
+            &[
+                2, 5, 7, 9, // address, assignment, and partition
+                0x3f, 0x80, 0x00, 0x00, // upper-left latitude: 1.0
+                0x40, 0x00, 0x00, 0x00, // upper-left longitude: 2.0
+                0xbf, 0x80, 0x00, 0x00, // lower-right latitude: -1.0
+                0xc0, 0x00, 0x00, 0x00, // lower-right longitude: -2.0
+            ]
+        );
 
         let mapper = AssignMapperPayload::builder()
             .reducer_addr(Address::satellite(3, 4))

@@ -58,16 +58,16 @@ addresses bind each readiness reply to its assignment.
 
 ## Collector Assignment Context
 
-The document says that Collect acquires data for an assigned partition of the
-job's geographic AOI. The current Collector assignment contains only an opaque
-partition identifier. It does not provide the AOI or define how that identifier
-maps to a geographic partition.
+Each selected Collector contributes one partition: the data it acquires for the
+job's geographic AOI. The coordinator does not divide the AOI into artificial
+rectangles. A Collector assignment carries the complete AOI and a partition
+identifier, and the Collect method receives both through
+`CollectAssignment`.
 
-- [ ] Define how the job AOI is divided among Collectors.
-- [ ] Include enough information in each Collector assignment for application
-  code to determine its geographic partition.
-- [ ] Expose that partition through the Collect interface.
-- [ ] Test partition assignments for ordinary and longitude-wrapping AOIs.
+- [x] Define the relation between Collectors, data partitions, and the job AOI.
+- [x] Include the job AOI and partition identifier in each Collector assignment.
+- [x] Expose the assignment through the Collect interface.
+- [x] Test Collector assignments for ordinary and longitude-wrapping AOIs.
 
 ## Application State and Input Channels
 

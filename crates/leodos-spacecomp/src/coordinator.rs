@@ -20,6 +20,7 @@ use leodos_libcfs::cfe::es::pool::MemPool;
 use leodos_libcfs::error::CfsError;
 use leodos_libcfs::log;
 use leodos_protocols::network::isl::address::Address;
+use leodos_protocols::network::isl::geo::GeoAoi;
 use leodos_protocols::network::isl::shell::Shell;
 use leodos_protocols::network::isl::torus::Point;
 use leodos_protocols::transport::srspp::api::cfs::{EndpointError, SrsppEndpoint};
@@ -35,6 +36,7 @@ const MAX_SATELLITES: usize = 64;
 /// Coordinator state retained while downstream roles become ready.
 pub struct CoordinatorState {
     pub job_id: u16,
+    geo_aoi: GeoAoi,
     plan: Plan<MAX_SATELLITES>,
     readiness: AssignmentReadiness<MAX_SATELLITES>,
 }
@@ -97,6 +99,7 @@ pub async fn start<
     job_id: u16,
     job: Job,
 ) -> Result<CoordinatorState, SpaceCompError> {
+    let geo_aoi = job.geo_aoi();
     let plan: Plan<MAX_SATELLITES> = job.plan(shell, local_point).map_err(SpaceCompError::Plan)?;
     log!(
         "SpaceCoMP plan job={} collectors={} mappers={} reducer=({}, {})",
@@ -136,6 +139,7 @@ pub async fn start<
 
     Ok(CoordinatorState {
         job_id,
+        geo_aoi,
         plan,
         readiness,
     })
@@ -231,6 +235,7 @@ pub async fn mapper_ready<
             .mapper_addr(state.plan.mappers[state.plan.assignment[i]])
             .assignment_id(i as u8)
             .partition_id(i as u8)
+            .geo_aoi(state.geo_aoi)
             .build();
         let m = SpaceCompMessage::builder()
             .buffer(buf)

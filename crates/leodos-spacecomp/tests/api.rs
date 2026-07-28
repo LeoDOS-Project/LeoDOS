@@ -3,6 +3,7 @@
 use futures::executor::block_on;
 use heapless::Vec as FixedVec;
 use leodos_protocols::network::isl::address::Address;
+use leodos_protocols::network::isl::geo::{GeoAoi, LatLon};
 use leodos_protocols::network::spp::Apid;
 use leodos_spacecomp::packet::{
     AssignCollectorPayload, AssignMapperPayload, AssignReducerPayload, BuildError, ParseError,
@@ -58,6 +59,10 @@ fn assignment_payload_accessors_decode_addresses() {
         .mapper_addr(Address::satellite(2, 3))
         .assignment_id(5)
         .partition_id(9)
+        .geo_aoi(GeoAoi::new(
+            LatLon::new(10.0, 20.0),
+            LatLon::new(-10.0, 30.0),
+        ))
         .build();
     assert_eq!(collector.mapper_addr(), Address::satellite(2, 3));
     assert_eq!(collector.assignment_id(), 5);
@@ -124,7 +129,6 @@ fn record_iterator_reads_complete_records_only() {
 
 struct CaptureTx {
     sent: std::vec::Vec<std::vec::Vec<u8>>,
-    partition_id: u8,
 }
 
 impl Tx for CaptureTx {
@@ -132,17 +136,12 @@ impl Tx for CaptureTx {
         self.sent.push(data.to_vec());
         Ok(())
     }
-
-    fn partition_id(&self) -> u8 {
-        self.partition_id
-    }
 }
 
 #[test]
 fn batched_writer_flushes_when_buffer_is_full() {
     let mut tx = CaptureTx {
         sent: std::vec::Vec::new(),
-        partition_id: 3,
     };
     let mut buf = [0u8; 4];
 
@@ -155,7 +154,6 @@ fn batched_writer_flushes_when_buffer_is_full() {
         writer.flush().await.unwrap();
     });
 
-    assert_eq!(tx.partition_id(), 3);
     assert_eq!(tx.sent, vec![vec![1, 2, 3, 4], vec![5, 6]]);
 }
 

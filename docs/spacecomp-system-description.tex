@@ -184,10 +184,10 @@ satellites one of three roles: \emph{collector}, \emph{mapper}, or
 
 Every satellite runs the same application binary. The role assigned to a
 satellite determines which application method it runs for that job. A collector
-runs \emph{Collect}, which acquires input for one assigned partition of the AOI.
-A mapper runs \emph{Map}, which processes the outputs from its assigned
-collectors. A reducer runs \emph{Reduce}, which receives the mapper outputs and
-emits the final result.
+runs \emph{Collect}, which acquires one partition of data for the AOI. A mapper
+runs \emph{Map}, which processes the outputs from its assigned collectors. A
+reducer runs \emph{Reduce}, which receives the mapper outputs and emits the final
+result.
 
 In prose, \emph{SpaceCoMP} names the programming model. Rust identifiers use
 \code{SpaceComp}, following the capitalization used for Rust type names.
@@ -229,7 +229,11 @@ performed by the three roles.
 \begin{lstlisting}[style=rustblock]
 pub trait SpaceComp {
     fn init(&mut self) -> Result<(), SpaceCompError> { Ok(()) }
-    async fn collect(&self, tx: impl Tx) -> Result<(), SpaceCompError>;
+    async fn collect(
+        &self,
+        assignment: CollectAssignment,
+        tx: impl Tx,
+    ) -> Result<(), SpaceCompError>;
     async fn map(&self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError>;
     async fn reduce(&self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError>;
 }
@@ -239,7 +243,11 @@ An application implements that trait for its own type:
 
 \begin{lstlisting}[style=rustblock]
 impl SpaceComp for MyApp {
-    async fn collect(&self, tx: impl Tx) -> Result<(), SpaceCompError> { ... }
+    async fn collect(
+        &self,
+        assignment: CollectAssignment,
+        tx: impl Tx,
+    ) -> Result<(), SpaceCompError> { ... }
     async fn map(&self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError> { ... }
     async fn reduce(&self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError> { ... }
 }
@@ -252,11 +260,12 @@ by those roles. Mutable state used by one Collector, Mapper, or Reducer is
 created inside that method and remains with its asynchronous invocation while
 it runs.
 
-In the Collect method, the application receives a channel for transmitting data
-and sends the bytes collected for one assigned partition. In the Map method, it
-receives a channel carrying data from its assigned Collectors and a channel for
-transmitting mapped output. In the Reduce method, it receives a channel carrying
-Mapper output and a channel for transmitting the final result.
+In the Collect method, \code{CollectAssignment} provides the job AOI and an
+identifier for the Collector's data partition. The application acquires data
+for that AOI and sends it through the channel for transmitting output. In the
+Map method, it receives a channel carrying data from its assigned Collectors and
+a channel for transmitting mapped output. In the Reduce method, it receives a
+channel carrying Mapper output and a channel for transmitting the final result.
 
 \subsection{Channels}
 
@@ -267,7 +276,6 @@ input. For byte-oriented applications, the relevant channel methods are:
 \begin{lstlisting}[style=rustblock]
 pub trait Tx {
     async fn send(&mut self, data: &[u8]) -> Result<(), SpaceCompError>;
-    fn partition_id(&self) -> u8;
 }
 
 pub trait Rx {
@@ -384,8 +392,12 @@ impl MyApp {
 }
 
 impl SpaceComp for MyApp {
-    async fn collect(&self, mut out: impl Tx) -> Result<(), SpaceCompError> {
-        let bytes = read_partition(out.partition_id())?;
+    async fn collect(
+        &self,
+        assignment: CollectAssignment,
+        mut out: impl Tx,
+    ) -> Result<(), SpaceCompError> {
+        let bytes = read_partition(assignment.partition_id(), assignment.geo_aoi())?;
         out.send(&bytes).await?;
         Ok(())
     }
@@ -661,11 +673,12 @@ Collectors. These confirmations are necessary because assignment messages sent
 to different satellites may follow different routes and arrive in a different
 order.
 
-A Collector assignment contains the Mapper address and partition identifier.
-A Mapper assignment contains the Reducer address and the number of Collectors
-whose output the Mapper must wait for. A Reducer assignment contains the target
-ground-station address and the number of Mapper outputs expected by the
-Reducer. The Reducer sends the result to that address, and ISL routing selects
+A Collector assignment contains the Mapper address, the job AOI, and a
+partition identifier. Each selected Collector contributes one partition: the
+data it acquires for that AOI. A Mapper assignment contains the Reducer address
+and the number of Collectors whose output the Mapper must wait for. A Reducer
+assignment contains the target ground-station address and the number of Mapper
+outputs expected by the Reducer. The Reducer sends the result to that address, and ISL routing selects
 the gateway used to reach it. The coordinator also gives each assignment an
 identifier used by readiness and failure messages.
 
@@ -723,7 +736,7 @@ payload layouts.
 \textbf{Message type} & \textbf{Purpose} \\
 \midrule
 \code{SubmitJob} & Carries the job definition: AOI, data volume, processing factors, reduction factors, and planning flags. \\
-\code{AssignCollector} & Gives the collector its mapper address and partition identifier. \\
+\code{AssignCollector} & Gives the Collector its Mapper address, job AOI, and partition identifier. \\
 \code{AssignMapper} & Gives the mapper its reducer address and expected collector count. \\
 \code{AssignReducer} & Gives the reducer the target ground-station address and expected mapper count. \\
 \code{MapperReady} & Confirms that one assigned Mapper is ready to receive input. \\
@@ -2018,7 +2031,7 @@ job has completed.
 \midrule
 \endhead
 \code{SubmitJob} & \code{0x00} & Job fields in Table~\ref{tab:submit-job-layout}. \\
-\code{AssignCollector} & \code{0x01} & Mapper address, assignment identifier, and partition identifier. \\
+\code{AssignCollector} & \code{0x01} & Mapper address, assignment identifier, partition identifier, and job AOI. \\
 \code{AssignMapper} & \code{0x02} & Reducer address, assignment identifier, and expected Collector count. \\
 \code{AssignReducer} & \code{0x03} & Ground-station address, assignment identifier, and expected Mapper count. \\
 \code{MapperReady} & \code{0x04} & Assignment identifier. \\
@@ -2049,7 +2062,11 @@ The assignment payloads have the following fixed layouts:
 \endhead
 \code{AssignCollector} & Mapper address & 16 bits & Mapper that receives the Collector output. \\
  & Assignment identifier & 8 bits & Collector assignment within the job. \\
- & Partition identifier & 8 bits & AOI partition assigned to the Collector. \\
+ & Partition identifier & 8 bits & Data partition contributed by the Collector. \\
+ & AOI upper-left latitude & 32 bits & Northern AOI boundary. \\
+ & AOI upper-left longitude & 32 bits & Western AOI boundary. \\
+ & AOI lower-right latitude & 32 bits & Southern AOI boundary. \\
+ & AOI lower-right longitude & 32 bits & Eastern AOI boundary. \\
 \midrule
 \code{AssignMapper} & Reducer address & 16 bits & Reducer that receives the Mapper output. \\
  & Assignment identifier & 8 bits & Mapper assignment within the job. \\

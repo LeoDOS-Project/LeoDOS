@@ -38,6 +38,7 @@ use crate::transport::SpaceCompTx;
 use crate::transport::Tx;
 use leodos_protocols::datalink::link::cfs::sb::SbDatalink;
 use leodos_protocols::network::isl::address::Address;
+use leodos_protocols::network::isl::geo::GeoAoi;
 use leodos_protocols::network::isl::address::SpacecraftId;
 use leodos_protocols::network::ptp::PointToPoint;
 use leodos_protocols::transport::srspp::api::cfs::CfeClock;
@@ -230,13 +231,44 @@ pub trait SpaceComp {
     }
 
     /// Collects local data and sends it to the assigned mapper.
-    async fn collect(&self, tx: impl Tx) -> Result<(), SpaceCompError>;
+    async fn collect(
+        &self,
+        assignment: CollectAssignment,
+        tx: impl Tx,
+    ) -> Result<(), SpaceCompError>;
 
     /// Processes data received from the assigned collectors.
     async fn map(&self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError>;
 
     /// Aggregates results from mappers and sends the final output.
     async fn reduce(&self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError>;
+}
+
+/// Input supplied when a satellite is assigned as a Collector.
+#[derive(Debug, Clone, Copy)]
+pub struct CollectAssignment {
+    partition_id: u8,
+    geo_aoi: GeoAoi,
+}
+
+impl CollectAssignment {
+    /// Creates the input for one Collector invocation.
+    pub fn new(partition_id: u8, geo_aoi: GeoAoi) -> Self {
+        Self {
+            partition_id,
+            geo_aoi,
+        }
+    }
+
+    /// Returns the identifier for the Collector's data partition.
+    pub fn partition_id(&self) -> u8 {
+        self.partition_id
+    }
+
+    /// Returns the geographic area from which the Collector acquires data.
+    pub fn geo_aoi(&self) -> GeoAoi {
+        self.geo_aoi
+    }
 }
 
 impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
@@ -431,8 +463,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 let Some(index) = streams.iter().position(|stream| {
                                     stream.source == source
                                         && stream.connection_id == connection.id()
-                                })
-                                else {
+                                }) else {
                                     continue;
                                 };
                                 let context = streams.swap_remove(index);
@@ -491,9 +522,10 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                     let Some(connection_id) = connection_id else {
                         continue;
                     };
-                    if let Some(ctx) = streams.iter_mut().find(|s| {
-                        s.source == source && s.connection_id == connection_id
-                    }) {
+                    if let Some(ctx) = streams
+                        .iter_mut()
+                        .find(|s| s.source == source && s.connection_id == connection_id)
+                    {
                         ctx.job_id = job_id;
                         ctx.data_type = message_type;
                     } else {
@@ -566,7 +598,6 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 &input_channels,
                                 job_id,
                                 InputRole::Mapper,
-                                p.partition_id(),
                             ))
                         } else {
                             let mapper_tx = match endpoint.sender(mapper_addr) {
@@ -579,18 +610,18 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                             AnySpaceCompTx::Remote(SpaceCompTx::new(
                                 mapper_tx,
                                 job_id,
-                                p.partition_id(),
                                 SpaceCompMessageType::CollectData,
                             ))
                         };
                         let assignment_id = p.assignment_id();
+                        let assignment = CollectAssignment::new(p.partition_id(), p.geo_aoi());
                         collectors
                             .push(job_id)
                             .map_err(|_| SpaceCompError::QueueFull)?;
                         let app_ref = &app;
                         let completions = &role_completions;
                         role_tasks.spawn(async move {
-                            let result = match app_ref.collect(&mut stx).await {
+                            let result = match app_ref.collect(assignment, &mut stx).await {
                                 Ok(()) => stx.finish().await,
                                 Err(error) => {
                                     let code = error.failure_code();
@@ -638,7 +669,6 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 &input_channels,
                                 job_id,
                                 InputRole::Reducer,
-                                p.assignment_id(),
                             ))
                         } else {
                             let reducer_tx = endpoint.sender(reducer_addr).map_err(|_| {
@@ -647,7 +677,6 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                             AnySpaceCompTx::Remote(SpaceCompTx::new(
                                 reducer_tx,
                                 job_id,
-                                p.assignment_id(),
                                 SpaceCompMessageType::MapData,
                             ))
                         };
@@ -729,12 +758,8 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                         let ground_tx = endpoint.sender(ground_addr).map_err(|_| {
                             SpaceCompError::Plan("reducer sender allocation failed")
                         })?;
-                        let mut stx = SpaceCompTx::new(
-                            ground_tx,
-                            job_id,
-                            p.assignment_id(),
-                            SpaceCompMessageType::JobResult,
-                        );
+                        let mut stx =
+                            SpaceCompTx::new(ground_tx, job_id, SpaceCompMessageType::JobResult);
                         input_channels.borrow_mut().open(
                             job_id,
                             InputRole::Reducer,
@@ -872,8 +897,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                         if !from_local {
                             if let Some(connection_id) = connection_id {
                                 if let Some(index) = streams.iter().position(|stream| {
-                                    stream.source == source
-                                        && stream.connection_id == connection_id
+                                    stream.source == source && stream.connection_id == connection_id
                                 }) {
                                     streams.swap_remove(index);
                                 }
