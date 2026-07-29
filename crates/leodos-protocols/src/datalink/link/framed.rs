@@ -26,6 +26,14 @@ pub enum DatalinkError<E> {
     /// The supplied data is not exactly one complete Space Packet.
     #[error("invalid space packet")]
     InvalidPacket,
+    /// The destination buffer cannot hold the next Space Packet.
+    #[error("buffer has {available} bytes but the next packet requires {required}")]
+    BufferTooSmall {
+        /// Size of the complete Space Packet.
+        required: usize,
+        /// Size of the supplied destination buffer.
+        available: usize,
+    },
     /// The data exceeds the maximum frame data length.
     #[error("frame too large")]
     FrameTooLarge,
@@ -158,18 +166,29 @@ where
         }
     }
 
-    fn extract_packet(&mut self, buffer: &mut [u8]) -> Option<usize> {
+    fn extract_packet(
+        &mut self,
+        buffer: &mut [u8],
+    ) -> Result<Option<usize>, DatalinkError<R::Error>> {
         let data = self.frame_reader.data_field();
         if self.pos >= data.len() {
-            return None;
+            return Ok(None);
         }
         let remaining = &data[self.pos..];
-        let pkt = SpacePacket::parse(remaining).ok()?;
+        let pkt = SpacePacket::parse(remaining).map_err(|_| DatalinkError::InvalidPacket)?;
         let len = pkt.primary_header.packet_len();
-        let n = len.min(buffer.len());
-        buffer[..n].copy_from_slice(&remaining[..n]);
+        if len > remaining.len() {
+            return Err(DatalinkError::InvalidPacket);
+        }
+        if len > buffer.len() {
+            return Err(DatalinkError::BufferTooSmall {
+                required: len,
+                available: buffer.len(),
+            });
+        }
+        buffer[..len].copy_from_slice(&remaining[..len]);
         self.pos += len;
-        Some(n)
+        Ok(Some(len))
     }
 }
 
@@ -182,7 +201,7 @@ where
     type Error = DatalinkError<R::Error>;
 
     async fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Self::Error> {
-        if let Some(n) = self.extract_packet(buffer) {
+        if let Some(n) = self.extract_packet(buffer)? {
             return Ok(n);
         }
 
@@ -207,7 +226,7 @@ where
             .map_err(|_| DatalinkError::InvalidFrame)?;
         self.pos = 0;
 
-        match self.extract_packet(buffer) {
+        match self.extract_packet(buffer)? {
             Some(n) => Ok(n),
             None => Ok(0),
         }

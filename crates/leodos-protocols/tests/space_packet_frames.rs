@@ -137,6 +137,35 @@ fn packet_that_does_not_fit_starts_the_next_transfer_frame() {
 }
 
 #[test]
+fn a_small_read_buffer_does_not_consume_the_packet() {
+    block_on(async {
+        let packet = packet(b"payload", 0);
+        let wire = CapturedFrames::new();
+        let mut writer = writer(packet.len(), wire.clone());
+        writer.write(&packet).await.unwrap();
+        writer.flush().await.unwrap();
+
+        let mut reader = DatalinkReader::builder()
+            .frame_reader(TcFrameReader::<128>::new())
+            .coding_reader(wire)
+            .security(NoSecurity)
+            .build();
+        let mut small = [0u8; 4];
+        assert!(matches!(
+            reader.read(&mut small).await,
+            Err(DatalinkError::BufferTooSmall {
+                required,
+                available: 4
+            }) if required == packet.len()
+        ));
+
+        let mut received = [0u8; 128];
+        let len = reader.read(&mut received).await.unwrap();
+        assert_eq!(&received[..len], packet);
+    });
+}
+
+#[test]
 fn incomplete_and_oversized_packets_are_rejected() {
     block_on(async {
         let complete = packet(b"payload", 0);
