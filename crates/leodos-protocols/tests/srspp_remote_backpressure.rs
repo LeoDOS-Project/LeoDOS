@@ -35,6 +35,7 @@ struct MockLink {
     send_queue: Arc<Mutex<VecDeque<Vec<u8>>>>,
     recv_queue: Arc<Mutex<VecDeque<Vec<u8>>>>,
     writes: Arc<AtomicUsize>,
+    writes_to_drop: Arc<AtomicUsize>,
 }
 
 impl MockLink {
@@ -46,11 +47,13 @@ impl MockLink {
                 send_queue: a_to_b.clone(),
                 recv_queue: b_to_a.clone(),
                 writes: Arc::new(AtomicUsize::new(0)),
+                writes_to_drop: Arc::new(AtomicUsize::new(0)),
             },
             Self {
                 send_queue: b_to_a,
                 recv_queue: a_to_b,
                 writes: Arc::new(AtomicUsize::new(0)),
+                writes_to_drop: Arc::new(AtomicUsize::new(0)),
             },
         )
     }
@@ -61,6 +64,15 @@ impl NetworkWrite for MockLink {
 
     async fn write(&mut self, packet: &[u8]) -> Result<(), Self::Error> {
         self.writes.fetch_add(1, Ordering::Relaxed);
+        if self
+            .writes_to_drop
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
+                remaining.checked_sub(1)
+            })
+            .is_ok()
+        {
+            return Ok(());
+        }
         self.send_queue.lock().await.push_back(packet.to_vec());
         Ok(())
     }
@@ -81,9 +93,10 @@ impl NetworkRead for MockLink {
 }
 
 #[tokio::test]
-async fn sender_retransmits_when_the_receiver_withholds_an_acknowledgment() {
+async fn sender_retransmits_after_an_acknowledgment_is_lost() {
     let (sender_link, receiver_link) = MockLink::pair();
     let data_writes = sender_link.writes.clone();
+    let acknowledgments_to_drop = receiver_link.writes_to_drop.clone();
     let pool = HeapBufferPool::new(64 * 1024);
     let sender_config = SenderConfig::builder()
         .source_address(SENDER)
@@ -120,6 +133,7 @@ async fn sender_retransmits_when_the_receiver_withholds_an_acknowledgment() {
     sender.flush().await.unwrap();
 
     sender.send(RECEIVER, b"second").await.unwrap();
+    acknowledgments_to_drop.fetch_add(1, Ordering::Relaxed);
     receiver.poll().await.unwrap();
     assert_eq!(data_writes.load(Ordering::Relaxed), 2);
     assert!(!sender.is_idle());
