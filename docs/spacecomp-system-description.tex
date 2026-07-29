@@ -341,17 +341,7 @@ to the ascending part of the constellation when needed. \code{solver} selects
 the collector-to-mapper assignment solver. \code{reducer\_placement} selects
 where the reducer should run.
 
-To start a job, ground-side code assigns a job identifier, selects a coordinator
-satellite, sends the job as a \code{SubmitJob} message, and waits for
-\code{JobResult} messages with the same job identifier. The job identifier is the
-correlation value that ties the submitted job to the returned result.
-Ground-side code keeps that identifier reserved until it receives the final
-result or a reported failure. Jobs submitted in the meantime receive different
-identifiers.
-
-A helper creates the \code{SubmitJob} message from the job identifier and job
-data. The important interface point is that ground-side code sends the job to a
-selected coordinator and waits for a result with the same job identifier.
+Ground-side code submits the job as follows:
 
 \begin{lstlisting}[style=rustblock]
 let job_id = 1;
@@ -361,8 +351,14 @@ let submit = submit_job_message(job_id, &job)?;
 sender.send(coordinator, submit.as_bytes()).await?;
 \end{lstlisting}
 
-The returned \code{JobResult} uses the same \code{job\_id}, which lets
-ground-side code match the result to the submitted job.
+To start a job, ground-side code assigns \code{job\_id}, selects the
+\code{coordinator}, and uses \code{submit\_job\_message} to create a
+\code{SubmitJob} message containing the job identifier and job data. It sends
+the message to the coordinator and waits for a \code{JobResult} carrying the
+same job identifier. The job identifier ties the submitted job to the returned
+result. Ground-side code keeps that identifier reserved until it receives the
+final result or a reported failure. Jobs submitted in the meantime receive
+different identifiers.
 
 \section{Example}
 
