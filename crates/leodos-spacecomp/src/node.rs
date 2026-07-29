@@ -716,6 +716,10 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                             log!("AssignCollector: assignment capacity exhausted")?;
                             continue;
                         }
+                        if role_tasks.is_full() {
+                            log!("AssignCollector: role task capacity exhausted")?;
+                            continue;
+                        }
                         let mut stx = if mapper_addr == address {
                             AnySpaceCompTx::Local(LocalSpaceCompTx::new(
                                 &input_channels,
@@ -790,6 +794,18 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                             log!("AssignMapper: assignment capacity exhausted")?;
                             continue;
                         }
+                        if role_tasks.is_full() {
+                            log!("AssignMapper: role task capacity exhausted")?;
+                            continue;
+                        }
+                        if let Err(error) = input_channels.borrow_mut().open(
+                            job_id,
+                            InputRole::Mapper,
+                            p.collector_count(),
+                        ) {
+                            log!("AssignMapper: {}", error)?;
+                            continue;
+                        }
                         let reducer_addr = p.reducer_addr();
                         let mut stx = if reducer_addr == address {
                             AnySpaceCompTx::Local(LocalSpaceCompTx::new(
@@ -798,20 +814,22 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 InputRole::Reducer,
                             ))
                         } else {
-                            let reducer_tx = endpoint.sender(reducer_addr).map_err(|_| {
-                                SpaceCompError::Plan("mapper sender allocation failed")
-                            })?;
+                            let reducer_tx = match endpoint.sender(reducer_addr) {
+                                Ok(sender) => sender,
+                                Err(_) => {
+                                    input_channels
+                                        .borrow_mut()
+                                        .discard(job_id, InputRole::Mapper);
+                                    log!("AssignMapper: sender allocation failed")?;
+                                    continue;
+                                }
+                            };
                             AnySpaceCompTx::Remote(SpaceCompTx::new(
                                 reducer_tx,
                                 job_id,
                                 SpaceCompMessageType::MapData,
                             ))
                         };
-                        input_channels.borrow_mut().open(
-                            job_id,
-                            InputRole::Mapper,
-                            p.collector_count(),
-                        )?;
                         mappers
                             .push(MapperState { job_id })
                             .map_err(|_| SpaceCompError::QueueFull)?;
@@ -877,24 +895,38 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                             log!("AssignReducer: assignment capacity exhausted")?;
                             continue;
                         }
+                        if role_tasks.is_full() {
+                            log!("AssignReducer: role task capacity exhausted")?;
+                            continue;
+                        }
                         let ground_addr = p.ground_addr();
                         if !matches!(ground_addr, Address::Ground { .. }) {
                             log!("AssignReducer: result address is not a ground station")?;
                             continue;
                         }
-                        let ground_tx = endpoint.sender(ground_addr).map_err(|_| {
-                            SpaceCompError::Plan("reducer sender allocation failed")
-                        })?;
+                        if let Err(error) = input_channels.borrow_mut().open(
+                            job_id,
+                            InputRole::Reducer,
+                            p.mapper_count(),
+                        ) {
+                            log!("AssignReducer: {}", error)?;
+                            continue;
+                        }
+                        let ground_tx = match endpoint.sender(ground_addr) {
+                            Ok(sender) => sender,
+                            Err(_) => {
+                                input_channels
+                                    .borrow_mut()
+                                    .discard(job_id, InputRole::Reducer);
+                                log!("AssignReducer: sender allocation failed")?;
+                                continue;
+                            }
+                        };
                         let mut stx = SpaceCompTx::<_, _, _, WIN, MTU, MESSAGE_BYTES>::new(
                             ground_tx,
                             job_id,
                             SpaceCompMessageType::JobResult,
                         );
-                        input_channels.borrow_mut().open(
-                            job_id,
-                            InputRole::Reducer,
-                            p.mapper_count(),
-                        )?;
                         reducers
                             .push(ReducerState { job_id })
                             .map_err(|_| SpaceCompError::QueueFull)?;

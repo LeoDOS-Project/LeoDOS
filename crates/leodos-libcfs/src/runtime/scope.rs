@@ -54,6 +54,11 @@ impl<'a, const MAX_TASK_SIZE: usize, const MAX_TASKS: usize> Scope<'a, MAX_TASK_
     pub fn is_empty(&self) -> bool {
         self.tasks.is_empty()
     }
+
+    /// Returns whether the scope has no capacity for another task.
+    pub fn is_full(&self) -> bool {
+        self.tasks.is_full()
+    }
 }
 
 // Make Scope itself a Future that completes when all tasks complete
