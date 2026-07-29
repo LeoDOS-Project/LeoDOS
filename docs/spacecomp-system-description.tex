@@ -1145,19 +1145,7 @@ SRSPP acknowledgments tell the sender which packets the receiver has received.
 The sender uses this information to release acknowledged slots in its window
 and retransmit packets that are still missing. An acknowledgment combines one
 cumulative sequence number with a selective bitmap.
-Figure~\ref{fig:srspp-ack} visualizes this combination. In the example, the
-receiver has packets 0, 1, and 2 in order, so the cumulative ACK is 2. The
-bitmap starts at packet 3. Bits set to one show packets already received beyond
-the gap: packets 5 and 7 have arrived, while packets 3, 4, and 6 are still
-missing.
-
-ACK packets set the Sequence Count field in the Space Packet header to zero.
-The cumulative ACK occupies 16 bits, with its two highest bits set to zero.
-Bit zero of the selective bitmap represents the sequence count immediately
-after the cumulative ACK, and bit 15 represents the sixteenth following count.
-These positions wrap from sequence count 16383 to zero. The bitmap in
-Figure~\ref{fig:srspp-ack} is drawn from bit zero on the left to bit 15 on the
-right. Before packet zero arrives, the cumulative ACK is 16383.
+Figure~\ref{fig:srspp-ack} visualizes this combination.
 
 \Needspace{11\baselineskip}
 \begin{figure}[H]
@@ -1202,6 +1190,19 @@ right. Before packet zero arrives, the cumulative ACK is 16383.
 \caption{SRSPP acknowledgment.}
 \label{fig:srspp-ack}
 \end{figure}
+
+In the example, the receiver has packets 0, 1, and 2 in order, so the
+cumulative ACK is 2. The bitmap starts at packet 3. Bits set to one show packets
+already received beyond the gap: packets 5 and 7 have arrived, while packets 3,
+4, and 6 are still missing.
+
+ACK packets set the Sequence Count field in the Space Packet header to zero.
+The cumulative ACK occupies 16 bits, with its two highest bits set to zero.
+Bit zero of the selective bitmap represents the sequence count immediately
+after the cumulative ACK, and bit 15 represents the sixteenth following count.
+These positions wrap from sequence count 16383 to zero. The bitmap in
+Figure~\ref{fig:srspp-ack} is drawn from bit zero on the left to bit 15 on the
+right. Before packet zero arrives, the cumulative ACK is 16383.
 
 Figure~\ref{fig:srspp-retransmit} shows how SRSPP retransmits a lost packet.
 Packet 1 is lost, but packet 2 arrives. The receiver cannot advance the
