@@ -205,9 +205,9 @@ describes limitations and future work.
 
 \section{Interface}
 
-At the interface level, application code implements the role methods, satellite
-startup code creates a \code{SpaceCompNode} for that implementation, and
-ground-side code submits jobs and waits for results.
+SpaceCoMP provides an interface for implementing Collect, Map, and Reduce,
+exchanging data between these methods, running the application on a satellite,
+and submitting jobs from the ground.
 
 \subsection{Application Logic}
 
