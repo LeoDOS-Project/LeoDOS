@@ -1145,7 +1145,7 @@ SRSPP acknowledgments tell the sender which packets the receiver has received.
 The sender uses this information to release acknowledged slots in its window
 and retransmit packets that are still missing. An acknowledgment combines one
 cumulative sequence number with a selective bitmap.
-Figure~\ref{fig:srspp-ack} visualizes this combination.
+Figure~\ref{fig:srspp-ack} visualizes an example SRSPP acknowledgment.
 
 \Needspace{11\baselineskip}
 \begin{figure}[H]
@@ -1191,7 +1191,7 @@ Figure~\ref{fig:srspp-ack} visualizes this combination.
 \label{fig:srspp-ack}
 \end{figure}
 
-In the example, the receiver has packets 0, 1, and 2 in order, so the
+In this example, the receiver has packets 0, 1, and 2 in order, so the
 cumulative ACK is 2. The bitmap starts at packet 3. Bits set to one show packets
 already received beyond the gap: packets 5 and 7 have arrived, while packets 3,
 4, and 6 are still missing.
