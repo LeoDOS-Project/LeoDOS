@@ -195,13 +195,14 @@ The remainder of this document is structured as follows. Section 2 describes
 the interface used to program SpaceCoMP applications. Section 3 gives a minimal
 example of a SpaceCoMP application.
 Section 4 describes the system model: constellation layout, communication
-assumptions, fixed capacities, availability, link protection, and software updates. Section 5
-describes the protocols used to carry jobs through the constellation: plan
-construction, lifecycle, messages, packets, frames, routing, reliable delivery,
-and link protection. Section 6 describes the LeoDOS implementation and the
-repository structure. Section 7 describes local simulation for debugging and
-testing. Section 8 describes the tests and coverage reports. Section 9
-describes limitations and future work.
+assumptions, fixed capacities, satellite resources, availability, link
+protection, trust, and software and configuration updates. Section 5 describes
+the protocols used to carry jobs through the constellation: plan construction,
+lifecycle, messages, packets, frames, routing, reliable delivery, and link
+protection. Section 6 describes the LeoDOS implementation and the repository
+structure. Section 7 describes local simulation for debugging and testing.
+Section 8 describes the tests and coverage reports. Section 9 describes
+limitations and future work.
 
 \section{Interface}
 
@@ -304,8 +305,9 @@ node.start::<MyApp>();
 
 \code{app\_fn} constructs one application instance when the node starts. The
 same instance provides configuration to every assigned role, while each role
-invocation keeps its own mutable state. \code{config} describes the local node
-and constellation parameters used by the runtime.
+invocation keeps its own mutable state. \code{config} supplies the SpaceCoMP
+configuration shared by every satellite, including the constellation and
+communication parameters used by the runtime.
 \code{pool} provides bounded packet storage for
 transport. \code{store} holds outbound data that cannot be sent immediately.
 \code{reachable} answers whether a destination is currently reachable. The
@@ -428,6 +430,15 @@ west neighbour in adjacent orbital planes. The grid wraps in both dimensions, so
 the first and last orbital planes are neighbours, and the first and last
 satellites in one plane are also neighbours.
 
+Every satellite uses the same constellation configuration and a sufficiently
+synchronized clock. The configuration specifies the number of orbital planes,
+the number of satellites in each plane, altitude, inclination, phasing, the
+initial \emph{RAAN (right ascension of the ascending node)} of the first plane,
+and a reference time. Phasing specifies the angular offset between satellites
+in adjacent orbital planes. The reference time specifies when these initial
+positions apply. Together, the configuration and current time determine the
+expected position of every satellite.
+
 \begin{figure}[H]
 \centering
 \begin{tikzpicture}[
@@ -476,12 +487,23 @@ follows the ISL grid through intermediate satellites. For ground communication,
 a satellite with LOS to a ground station acts as the \emph{gateway} between the
 constellation and that station.
 
+An ISL may be temporarily unavailable, but SpaceCoMP assumes that no ISL fails
+permanently while a job runs. Ground contact need not be available when a result
+is produced. SpaceCoMP assumes that the target ground station eventually
+becomes reachable for long enough to deliver the result.
+
 \subsection{Fixed Capacities}
 
 SpaceCoMP assumes that each node has a fixed amount of memory. The software must
 guarantee that it never uses more than this capacity. If an operation cannot be
 completed within the available memory, the runtime must return an error rather
 than crashing the node.
+
+\subsection{Satellite Resources}
+
+SpaceCoMP assumes that application code can access the sensor or stored data
+required by its assignment. The coordinator does not consider instrument
+availability, processor load, energy, or storage when assigning roles.
 
 \subsection{Availability}
 
@@ -500,15 +522,24 @@ SpaceCoMP starts. Key update and distribution are handled by mission-specific
 link-security management. Section~\ref{sec:sdls-key-management} describes this
 in more detail.
 
+\subsection{Trust}
+
+SpaceCoMP assumes that participating satellites and ground infrastructure are
+trusted. Ground infrastructure authenticates users and authorizes jobs before
+they reach SpaceCoMP. Participating satellites are trusted to execute their
+assigned code and forward data correctly.
+
 \subsection{Software Updates}
 
-Changing SpaceCoMP application logic requires a software update. SpaceCoMP does
-not define how software updates are performed. If a mission needs to update the
-application logic, it must provide the update mechanism. This can be achieved,
-for example, by uplinking the new application binary and associated file set to
-a reachable satellite, forwarding it through the ISL mesh to recipient
-satellites, and activating it using the mission's normal software-update
-mechanism.
+Every satellite runs the same SpaceCoMP application code and uses the same
+SpaceCoMP configuration. A change to the code or configuration must be
+distributed to every satellite before jobs run with that change. Changing the
+application logic requires a software update. SpaceCoMP does not define how
+software and configuration updates are performed. A mission can provide this
+capability, for example, by uplinking the new application binary, configuration,
+and associated file set to a reachable satellite, forwarding them through the
+ISL mesh to recipient satellites, and activating them using the mission's
+normal update mechanism.
 
 \section{Protocols}
 \label{sec:protocols}
@@ -1920,7 +1951,9 @@ does not conflict, but SpaceCoMP does not coordinate access to shared
 resources. Future work should support queries over multiple AOIs and schedule
 jobs that need the same satellite, link, or ground contact at the same time.
 This changes the planning problem from \emph{assigning} resources for one job
-to \emph{scheduling} shared resources across many jobs.
+to \emph{scheduling} shared resources across many jobs. Planning could also
+consider instrument availability, processor load, energy, and storage when
+assigning work.
 
 \subsection{Fatal Satellite Failures}
 \label{sec:fatal-satellite-failures}
@@ -2187,6 +2220,7 @@ LOS & Line of sight \\
 NOS3 & NASA Operational Simulator for Small Satellites \\
 OSAL & Operating System Abstraction Layer \\
 PSP & Platform Support Package \\
+RAAN & Right ascension of the ascending node \\
 RF & Radio frequency \\
 SA & Security Association \\
 SDLS & Space Data Link Security \\

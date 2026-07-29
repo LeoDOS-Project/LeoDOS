@@ -256,6 +256,26 @@ report.
 - [x] Include the Map and Reduce reduction factors in the estimated
   communication volume and job cost.
 
+## Constellation Configuration
+
+The system description specifies one constellation configuration shared by
+every satellite. It includes the orbital-plane count, satellites per plane,
+altitude, inclination, phasing, initial RAAN, and a reference time. Planning and
+routing use the current time relative to that reference.
+
+`SpaceCompConfig` and `Shell` currently include only the orbital-plane count,
+satellites per plane, altitude, and inclination. Projection assumes zero
+phasing and zero initial RAAN, while plan construction projects the AOI using
+the constellation position at time zero. The SpaceCoMP app and router also
+construct their constellation descriptions separately.
+
+- [ ] Add phasing, initial RAAN, and reference time to the constellation
+  configuration.
+- [ ] Supply the current synchronized time when planning a job.
+- [ ] Project the AOI using the constellation position at that time.
+- [ ] Use the same constellation configuration for planning and routing.
+- [ ] Test nonzero phasing and initial RAAN at several times.
+
 ## Transfer Frames
 
 The SpaceCoMP profile places complete Space Packets in TC, TM, and AOS transfer
