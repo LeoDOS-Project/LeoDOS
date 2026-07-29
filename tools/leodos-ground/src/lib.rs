@@ -22,11 +22,13 @@ use leodos_spacecomp::job::Job;
 use leodos_spacecomp::packet::RoleFailurePayload;
 use leodos_spacecomp::packet::SpaceCompMessage;
 use leodos_spacecomp::packet::SpaceCompMessageType;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::time::Duration;
+use std::time::Instant;
 use zerocopy::network_endian::U32;
 use zerocopy::network_endian::U64;
 use zerocopy::FromBytes;
@@ -60,8 +62,10 @@ const POOL_OVERHEAD: usize = 1024;
 const POOL_BYTES: usize = SRSPP_BUF_SIZE + 2 * SRSPP_MTU + POOL_OVERHEAD;
 
 const RX_REASM_BUF: usize = 8192;
+const CONNECTION_REUSE_DELAY: Duration = Duration::from_secs(60);
 
 static ACTIVE_JOB_IDS: LazyLock<ActiveJobIds> = LazyLock::new(ActiveJobIds::default);
+static CONNECTION_IDS: LazyLock<ConnectionIds> = LazyLock::new(ConnectionIds::default);
 
 #[derive(Default)]
 struct ActiveJobIds {
@@ -69,25 +73,99 @@ struct ActiveJobIds {
 }
 
 impl ActiveJobIds {
-    fn allocate(&self) -> Result<u16, String> {
+    fn allocate(&self) -> Result<ActiveJob<'_>, String> {
         let mut ids = self
             .ids
             .lock()
             .map_err(|_| "active job identifiers are unavailable".to_string())?;
         for job_id in 0..=u16::MAX {
             if ids.insert(job_id) {
-                return Ok(job_id);
+                return Ok(ActiveJob {
+                    owner: self,
+                    job_id,
+                });
             }
         }
         Err("all job identifiers are active".to_string())
     }
+}
 
-    fn complete(&self, job_id: u16) -> Result<(), String> {
-        self.ids
+struct ActiveJob<'a> {
+    owner: &'a ActiveJobIds,
+    job_id: u16,
+}
+
+impl ActiveJob<'_> {
+    fn id(&self) -> u16 {
+        self.job_id
+    }
+}
+
+impl Drop for ActiveJob<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut ids) = self.owner.ids.lock() {
+            ids.remove(&self.job_id);
+        }
+    }
+}
+
+#[derive(Default)]
+struct ConnectionIds {
+    state: Mutex<ConnectionIdState>,
+}
+
+#[derive(Default)]
+struct ConnectionIdState {
+    active: HashSet<u8>,
+    retired_until: HashMap<u8, Instant>,
+    next: u8,
+}
+
+impl ConnectionIds {
+    fn allocate(&self) -> Result<ConnectionId<'_>, String> {
+        let mut state = self
+            .state
             .lock()
-            .map_err(|_| "active job identifiers are unavailable".to_string())?
-            .remove(&job_id);
-        Ok(())
+            .map_err(|_| "SRSPP connection identifiers are unavailable".to_string())?;
+        let now = Instant::now();
+        state.retired_until.retain(|_, until| *until > now);
+
+        for _ in 0..=u8::MAX {
+            let connection_id = state.next;
+            state.next = state.next.wrapping_add(1);
+            if !state.active.contains(&connection_id)
+                && !state.retired_until.contains_key(&connection_id)
+            {
+                state.active.insert(connection_id);
+                return Ok(ConnectionId {
+                    owner: self,
+                    connection_id,
+                });
+            }
+        }
+        Err("all SRSPP connection identifiers are unavailable".to_string())
+    }
+}
+
+struct ConnectionId<'a> {
+    owner: &'a ConnectionIds,
+    connection_id: u8,
+}
+
+impl ConnectionId<'_> {
+    fn id(&self) -> u8 {
+        self.connection_id
+    }
+}
+
+impl Drop for ConnectionId<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.owner.state.lock() {
+            state.active.remove(&self.connection_id);
+            state
+                .retired_until
+                .insert(self.connection_id, Instant::now() + CONNECTION_REUSE_DELAY);
+        }
     }
 }
 
@@ -287,15 +365,18 @@ pub async fn ping_via_gateway(
         .header_overhead(SrsppDataPacket::HEADER_SIZE)
         .build();
     let pool = HeapBufferPool::new(POOL_BYTES);
-    let mut sender: SrsppSender<_, _, _, SRSPP_WIN, SRSPP_MTU> = SrsppSender::new(
-        sender_config,
-        sender_link,
-        FixedRto::new(rto_ms),
-        SRSPP_TICKS_PER_SEC,
-        &pool,
-        SRSPP_BUF_SIZE,
-    )
-    .map_err(|_| "sender pool alloc failed".to_string())?;
+    let connection_id = CONNECTION_IDS.allocate()?;
+    let mut sender: SrsppSender<_, _, _, SRSPP_WIN, SRSPP_MTU> =
+        SrsppSender::new_with_connection_id(
+            sender_config,
+            sender_link,
+            FixedRto::new(rto_ms),
+            SRSPP_TICKS_PER_SEC,
+            &pool,
+            SRSPP_BUF_SIZE,
+            connection_id.id(),
+        )
+        .map_err(|_| "sender pool alloc failed".to_string())?;
 
     let receiver_config = ReceiverConfig::builder()
         .local_address(source)
@@ -443,15 +524,18 @@ pub async fn wordcount_via_gateway(
         .header_overhead(SrsppDataPacket::HEADER_SIZE)
         .build();
     let pool = HeapBufferPool::new(POOL_BYTES);
-    let mut sender: SrsppSender<_, _, _, SRSPP_WIN, SRSPP_MTU> = SrsppSender::new(
-        sender_config,
-        sender_link,
-        FixedRto::new(rto_ms),
-        SRSPP_TICKS_PER_SEC,
-        &pool,
-        SRSPP_BUF_SIZE,
-    )
-    .map_err(|_| "sender pool alloc failed".to_string())?;
+    let connection_id = CONNECTION_IDS.allocate()?;
+    let mut sender: SrsppSender<_, _, _, SRSPP_WIN, SRSPP_MTU> =
+        SrsppSender::new_with_connection_id(
+            sender_config,
+            sender_link,
+            FixedRto::new(rto_ms),
+            SRSPP_TICKS_PER_SEC,
+            &pool,
+            SRSPP_BUF_SIZE,
+            connection_id.id(),
+        )
+        .map_err(|_| "sender pool alloc failed".to_string())?;
 
     let receiver_config = ReceiverConfig::builder()
         .local_address(source)
@@ -466,7 +550,8 @@ pub async fn wordcount_via_gateway(
         SRSPP_MTU,
     > = SrsppReceiver::accept_any_sender(receiver_config, receiver_link, SRSPP_TICKS_PER_SEC);
 
-    let job_id = ACTIVE_JOB_IDS.allocate()?;
+    let active_job = ACTIVE_JOB_IDS.allocate()?;
+    let job_id = active_job.id();
     let job = Job::builder()
         .geo_aoi(GeoAoi::new(
             LatLon::new(10.0, -10.0),
@@ -489,6 +574,10 @@ pub async fn wordcount_via_gateway(
         .send(target, submit.as_bytes())
         .await
         .map_err(|e| format!("send: {e}"))?;
+    sender
+        .send_eos(target)
+        .await
+        .map_err(|e| format!("send end-of-stream: {e}"))?;
 
     let result: Result<WordCountCompletion, String> =
         tokio::time::timeout(Duration::from_secs(timeout_s), async {
@@ -563,7 +652,6 @@ pub async fn wordcount_via_gateway(
         .unwrap_or_else(|_| Err(format!("timed out after {timeout_s}s")));
 
     let completion = result?;
-    ACTIVE_JOB_IDS.complete(job_id)?;
     match completion {
         WordCountCompletion::Result(entries) => Ok(WordCountResult {
             job_id,
@@ -615,10 +703,21 @@ mod tests {
         let jobs = ActiveJobIds::default();
         let first = jobs.allocate().unwrap();
         let second = jobs.allocate().unwrap();
-        assert_ne!(first, second);
+        assert_ne!(first.id(), second.id());
 
-        jobs.complete(first).unwrap();
-        assert_eq!(jobs.allocate(), Ok(first));
+        let first_id = first.id();
+        drop(first);
+        assert_eq!(jobs.allocate().unwrap().id(), first_id);
+    }
+
+    #[test]
+    fn retired_connection_identifier_is_not_reused_immediately() {
+        let connections = ConnectionIds::default();
+        let first = connections.allocate().unwrap();
+        let first_id = first.id();
+        drop(first);
+
+        assert_ne!(connections.allocate().unwrap().id(), first_id);
     }
 
     #[tokio::test]
