@@ -1081,28 +1081,16 @@ two-bit Sequence Flags field in the Space Packet header marks these packets as
 packet uses \code{Unsegmented}. ACK and End-of-stream packets also use
 \code{Unsegmented}.
 
+\Needspace{16\baselineskip}
 \subsubsection{Sliding Windows}
 
 SRSPP uses a sliding window to track packets that have been sent but not yet
 acknowledged. Packets remain in the window so they can be retransmitted if
 necessary. The fixed window size also limits how many packets may be in flight
 at once.
-Figure~\ref{fig:srspp-window} visualizes an example SRSPP sender window. The window has
-one slot for each packet that has been sent but not yet acknowledged. Each
-packet in the window is identified by its sequence number. SRSPP reuses
-the 14-bit Sequence Count field in the Space Packet header for this number.
-Data and End-of-stream packets use this field as their position within the
-connection. The first packet uses sequence count zero, and later packets advance
-the count modulo 16384. A window may contain at most 8192 sequence counts, so a
-receiver can distinguish a later count from one that belongs to the preceding
-cycle.
-The example uses a window size of four packets. Packets 0--2 have already been
-acknowledged and removed from the window. Packet 3 is the first unacknowledged
-packet, so the window starts there. Packets 3--6 occupy the four available
-window slots, so packets 7 and 8 wait until later acknowledgments move the
-window forward.
+Figure~\ref{fig:srspp-window} visualizes an example SRSPP sender state with a
+window size of four packets.
 
-\Needspace{10\baselineskip}
 \begin{figure}[H]
 \centering
 \begin{tikzpicture}[
@@ -1131,6 +1119,20 @@ window forward.
 \caption{SRSPP sliding-window flow control.}
 \label{fig:srspp-window}
 \end{figure}
+
+In this example, packets 0--2 have already been acknowledged and removed from
+the window. Packet 3 is the first unacknowledged packet, so the window starts
+there. Packets 3--6 occupy the four available window slots, so packets 7 and 8
+wait until later acknowledgments move the window forward.
+
+The window has one slot for each packet that has been sent but not yet
+acknowledged. Each packet in the window is identified by its sequence number.
+SRSPP reuses the 14-bit Sequence Count field in the Space Packet header for this
+number. Data and End-of-stream packets use this field as their position within
+the connection. The first packet uses sequence count zero, and later packets
+advance the count modulo 16384. A window may contain at most 8192 sequence
+counts, so a receiver can distinguish a later count from one that belongs to
+the preceding cycle.
 
 SRSPP creates each packet only when a slot in the sliding window is available.
 It takes the next bytes from the message that fit in one packet, stores those
