@@ -115,13 +115,14 @@
 Earth observation has become infrastructure that governments, emergency
 responders, and industry depend on. Satellite imagery is used to monitor
 floods, fires, agriculture, infrastructure, climate, and maritime activity. At
-the same time, constellations are growing and sensors are improving. Satellites
-observe larger areas, at higher cadence, and at higher resolution, which means
-that the amount of raw imagery available in orbit keeps increasing.
+the same time, satellite constellations are growing and sensors are improving.
+Satellites observe larger areas, at higher cadence, and at higher resolution,
+which means that the amount of raw imagery available in orbit keeps increasing.
 
 More data is useful only when it reaches the people who need it in time. In
 this document, \emph{live} means answers in seconds to minutes, not hours to
-days. Some questions tolerate delay: after a disaster, damage assessment and
+days. Whether an answer arrives in time depends on the question being asked.
+Some questions tolerate delay: after a disaster, damage assessment and
 reconstruction planning may happen over weeks or months. Other questions lose
 value quickly. During an active flood or wildfire, the urgent question may be
 which road is still open, where the fire is moving, or who needs warning now.
@@ -129,13 +130,13 @@ which road is still open, where the fire is moving, or who needs warning now.
 \subsection{Downlink Bottleneck}
 
 Many high-resolution Earth-observation missions use \emph{LEO (low Earth
-orbit)} because observing from closer to Earth supports finer spatial detail
-than observing from much higher orbits. LEO satellites move relative to Earth
-and pass over a given ground station only for short intervals. Between those
-contacts, satellites may collect data, but they cannot downlink through that
-station. During a contact, link capacity and pass duration limit the amount of
-data transferred. A satellite constellation may therefore collect more imagery
-than it sends to ground in time for live use.
+orbit)} because observing from a lower altitude provides finer spatial detail.
+LEO satellites move relative to Earth and pass over a given ground station only
+for short intervals. Between those contacts, satellites may collect data, but
+they cannot downlink through that station. During a contact, link capacity and
+pass duration limit the amount of data transferred. A satellite constellation
+may therefore collect more imagery than it sends to ground in time for live
+use.
 
 This bottleneck means that data may wait in orbit until a future contact, and
 some observations may not be downlinked at all. If all raw imagery must be
@@ -144,16 +145,16 @@ constrained by contact availability and raw-data volume.
 
 \subsection{Opportunity}
 
-Two technical changes create an opportunity to address this bottleneck. First, satellite
-computers are increasingly capable of running meaningful onboard processing,
-including image-processing and machine-learning workloads. Second,
-inter-satellite links let satellites exchange data inside the constellation
-instead of treating each spacecraft as an isolated source of imagery.
+Two technical innovations create an opportunity to address this bottleneck.
+First, satellite computers are increasingly capable of running meaningful
+onboard processing, including image-processing and machine-learning workloads.
+Second, \emph{ISLs (inter-satellite links)} let satellites exchange data inside
+the constellation.
 
-Together, onboard compute and inter-satellite links make it possible to process
-data where it is collected in orbit, move intermediate results through the
-constellation, and downlink only the final result, rather than all raw data,
-through a satellite that has line of sight to ground.
+Together, onboard compute and ISLs make it possible to process data where it is
+collected in orbit, move intermediate results through the constellation, and
+downlink only the final result, rather than all raw data, through a satellite
+that has line of sight to ground.
 \Needspace{3\baselineskip}
 The remaining challenge is not whether live
 Earth observation is technically possible, but how to make it programmable: how
