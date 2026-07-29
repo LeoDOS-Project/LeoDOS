@@ -1616,7 +1616,7 @@ panic. Those cases are bugs, not expected failures, and can abort the app.
 \subsubsection{Memory Management}
 SpaceCoMP avoids unbounded allocation in code that runs on a satellite. State
 that must remain available while jobs are active uses fixed-size storage, such
-as stack arrays.
+as stack-allocated arrays.
 
 To support dynamic memory allocation within a fixed memory budget, SpaceCoMP
 uses a \code{BufferPool} abstraction. In cFS builds, the \code{BufferPool} is
