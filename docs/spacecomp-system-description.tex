@@ -351,8 +351,9 @@ let submit = submit_job_message(job_id, &job)?;
 sender.send(coordinator, submit.as_bytes()).await?;
 \end{lstlisting}
 
-To start a job, ground-side code assigns \code{job\_id}, selects the
-\code{coordinator}, and uses \code{submit\_job\_message} to create a
+To start a job, the ground-side code assigns it a job identifier
+\code{job\_id}, selects the \code{coordinator}, and uses
+\code{submit\_job\_message} to create a
 \code{SubmitJob} message containing the job identifier and job data. It sends
 the message to the coordinator and waits for a \code{JobResult} carrying the
 same job identifier. The job identifier ties the submitted job to the returned
