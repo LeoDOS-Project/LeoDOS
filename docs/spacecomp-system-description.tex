@@ -1293,46 +1293,50 @@ covers every packet received before the timer expired.
 
 \subsubsection{Reassembly}
 
-SRSPP appends the payload of every packet received in order to a reassembly
-buffer. When a packet arrives out of order, its payload cannot yet be appended
-because an earlier packet is missing. SRSPP therefore keeps the payload in
-temporary storage at the receiver until the missing packet arrives. This
-storage may be separate from or shared with the reassembly buffer. SRSPP
-provides three ways to organize this storage, with different tradeoffs between
-memory use and computation:
+Every reassembler has an \(M\)-byte reassembly buffer that holds one complete
+message. The maximum payload size of one packet is \(P\) bytes, and the receive
+window has a size of \(W\) packets. Packets received in order are appended to
+the reassembly buffer. The four reassemblers differ in how they store packets
+that arrive out of order:
 
 \begin{itemize}
-\item \textbf{Fast Reassembler.} Prioritizes speed by reserving one slot for each
-packet that may arrive out of order. The packet's sequence number determines
-which slot is used. Each slot reserves the maximum packet payload size, even
-when the payload is smaller. Once the missing earlier packets arrive, the
-stored payloads can be retrieved directly and appended in order to a separate
-reassembly buffer. This avoids moving stored payloads but uses the most memory.
+\item \textbf{Dumb Reassembler.} Does not reserve temporary storage. An
+out-of-order packet is discarded without acknowledgment and must be
+retransmitted.
 
-\item \textbf{Packed Reassembler.} Reduces memory use by storing out-of-order
-payloads contiguously in one buffer. Separate records identify where the
-payload for each sequence number is stored. Once the missing earlier packets
-arrive, the payloads are copied in order to a separate reassembly buffer. This
-uses less memory than the Fast Reassembler but requires additional copying.
+\item \textbf{Fast Reassembler.} Reserves \(N\) temporary slots, each with
+capacity for \(P\) bytes. It can therefore store \(N\) out-of-order packets using \(NP\)
+bytes, where \(N\) may range from zero to \(W\). Stored payloads remain in their
+slots until they can be appended to the reassembly buffer, avoiding data
+movement at the cost of reserving the full payload size for every slot.
+
+\item \textbf{Packed Reassembler.} Uses a \(B\)-byte temporary buffer.
+Out-of-order payloads are stored contiguously, so each one occupies its actual
+length rather than \(P\) bytes. Separate records associate each payload with
+its sequence number. As payloads are appended to the reassembly buffer, the
+remaining payloads are moved toward the beginning of the temporary buffer to
+reclaim space. This requires additional copying.
 
 \item \textbf{Lite Reassembler.} Uses a single buffer for both out-of-order
-payloads and message reassembly. A payload is placed at a position determined
-by its sequence number, leaving space for missing earlier packets. Once those
-packets arrive, the completed message occupies the beginning of the buffer.
-After that message is consumed, bytes belonging to later packets are moved
-toward the beginning to reclaim its space. This uses the least memory but
-requires more data movement.
+payloads and message reassembly, so it has no separate temporary storage. A
+payload is placed at a position determined by its sequence number, leaving
+space for missing earlier packets. After a completed message is consumed,
+bytes belonging to later packets are moved toward the beginning of the buffer.
+This uses no memory beyond the \(M\)-byte buffer but requires the most data
+movement.
 \end{itemize}
 
-SRSPP acknowledges a packet only after the reassembler has stored its payload.
-While a completed message waits to be consumed, another \(W\) packets may
-arrive from a receive window of size \(W\). If each packet contains at most
-\(P\) payload bytes, the Fast and Packed Reassemblers therefore reserve at
-least \(WP\) bytes of temporary storage. The Lite Reassembler uses the
-remaining space in its shared buffer and leaves a packet unacknowledged when
-that packet does not fit. Ordinary reordering places at most \(W - 1\) packets
-behind a missing packet. Every acknowledged payload remains available for
-reassembly.
+SRSPP acknowledges a packet only after its payload has been retained. An
+acknowledged payload remains in the reassembly buffer or temporary storage
+until the complete message is available. When no storage is available for an
+out-of-order packet, the reassembler discards it without acknowledgment and
+the sender retransmits it. Once the reassembly buffer is available, the next
+expected payload is appended and any stored payloads that immediately follow
+it are appended in order.
+
+The receive window and temporary storage are configured independently.
+Increasing \(N\) or \(B\) allows the receiver to retain more out-of-order
+packets, reducing retransmissions at the cost of reserving more memory.
 
 \subsubsection{Connection Completion}
 
@@ -1383,9 +1387,10 @@ Both & Connection reuse delay & Mission-defined & Minimum delay before reusing a
 Receiver & Local address & Mission-defined & Address that identifies the receiving satellite or ground station. \\
 Receiver & APID & Mission-defined & Space Packet APID accepted by the receiver. \\
 Receiver & Function code & 0 & Function code in outgoing acknowledgment packet secondary headers. \\
-Receiver & Reassembler & Packed & Mechanism used to store and reassemble out-of-order packets. \\
+Receiver & Reassembler & Packed & Method used to retain out-of-order packets and reassemble messages. \\
 Receiver & Reassembly capacity & 8192 bytes & Maximum size of one reassembled message. \\
-Receiver & Temporary storage & 4096 bytes & Storage for packets that cannot yet be appended to a message. \\
+Receiver & Fast slots (\(N\)) & Mission-defined & Number of fixed-size slots used by the Fast Reassembler. \\
+Receiver & Packed storage (\(B\)) & 4096 bytes & Capacity of the temporary buffer used by the Packed Reassembler. \\
 Receiver & Immediate acknowledgments & Enabled & Whether the receiver sends an acknowledgment as soon as it receives a packet. \\
 Receiver & Acknowledgment delay & 100 ms & Time to wait before sending a delayed acknowledgment. \\
 Receiver & Progress timeout & Disabled & Optional time to wait before skipping a missing packet. \\
@@ -1404,13 +1409,17 @@ unavailable for an extended period.
 
 The selected reassembler determines how out-of-order packets are stored, as
 described above. Reassembly capacity limits the size of a completed message,
-regardless of how many Space Packets carry it. Temporary storage must satisfy
-the bound derived in the Reassembly subsection. Immediate acknowledgments are
-enabled by default. When they are disabled, the acknowledgment delay determines
-how long the receiver waits so that one acknowledgment can cover several
-packets. Progress timeout is disabled by default because skipping a missing
-packet would weaken the reliable-delivery guarantee. A mission may enable it
-only when continuing after a gap is preferable to reliable delivery.
+regardless of how many Space Packets carry it. The number of Fast slots and the
+Packed storage capacity determine how many out-of-order packets those
+reassemblers can retain. The Dumb Reassembler has no temporary storage, while
+the Lite Reassembler shares its reassembly buffer.
+
+Immediate acknowledgments are enabled by default. When they are disabled, the
+acknowledgment delay determines how long the receiver waits so that one
+acknowledgment can cover several packets. Progress timeout is disabled by
+default because skipping a missing packet would weaken the reliable-delivery
+guarantee. A mission may enable it only when continuing after a gap is
+preferable to reliable delivery.
 
 \subsection{ISL Routing}
 ISL routing is a custom protocol invented by LeoDOS and used by SpaceCoMP to
