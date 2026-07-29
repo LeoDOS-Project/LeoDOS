@@ -142,4 +142,41 @@ cargo run -q -p leodos-ground -- \
     --gw-sat "$GW_SAT" \
     --timeout "$TIMEOUT" | tee "$RUN_DIR/wordcount.log"
 
-grep -q '^wordcount: ' "$RUN_DIR/wordcount.log"
+grep -Eq '^wordcount: job=[0-9]+ entries=32 rtt_ms=[0-9]+$' "$RUN_DIR/wordcount.log"
+
+tail -n +2 "$RUN_DIR/wordcount.log" | LC_ALL=C sort >"$RUN_DIR/wordcount.actual"
+cat >"$RUN_DIR/wordcount.expected" <<'EOF'
+a 2
+and 4
+are 1
+brown 5
+can 1
+chased 1
+did 1
+dog 8
+fast 1
+fox 8
+friends 1
+high 1
+hill 1
+home 1
+in 1
+is 3
+jump 4
+jumps 1
+lazy 4
+met 1
+not 2
+over 3
+park 1
+quick 7
+resting 1
+runs 1
+sleeps 1
+the 17
+through 1
+very 2
+well 1
+woods 1
+EOF
+diff -u "$RUN_DIR/wordcount.expected" "$RUN_DIR/wordcount.actual"

@@ -59,6 +59,7 @@ fn assignment_payload_accessors_decode_addresses() {
         .mapper_addr(Address::satellite(2, 3))
         .assignment_id(5)
         .partition_id(9)
+        .partition_count(10)
         .geo_aoi(GeoAoi::new(
             LatLon::new(10.0, 20.0),
             LatLon::new(-10.0, 30.0),
@@ -67,6 +68,7 @@ fn assignment_payload_accessors_decode_addresses() {
     assert_eq!(collector.mapper_addr(), Address::satellite(2, 3));
     assert_eq!(collector.assignment_id(), 5);
     assert_eq!(collector.partition_id(), 9);
+    assert_eq!(collector.partition_count(), 10);
 
     let mapper = AssignMapperPayload::builder()
         .reducer_addr(Address::ground(1))

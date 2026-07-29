@@ -739,7 +739,7 @@ payload layouts.
 \textbf{Message type} & \textbf{Purpose} \\
 \midrule
 \code{SubmitJob} & Carries the job definition: AOI, data volume, processing factors, reduction factors, and planning flags. \\
-\code{AssignCollector} & Gives the Collector its Mapper address, job AOI, and partition identifier. \\
+\code{AssignCollector} & Gives the Collector its Mapper address, job AOI, partition identifier, and number of partitions. \\
 \code{AssignMapper} & Gives the mapper its reducer address and expected collector count. \\
 \code{AssignReducer} & Gives the reducer the target ground-station address and expected mapper count. \\
 \code{MapperReady} & Confirms that one assigned Mapper is ready to receive input. \\
@@ -2040,7 +2040,7 @@ job has completed.
 \midrule
 \endhead
 \code{SubmitJob} & \code{0x00} & Job fields in Table~\ref{tab:submit-job-layout}. \\
-\code{AssignCollector} & \code{0x01} & Mapper address, assignment identifier, partition identifier, and job AOI. \\
+\code{AssignCollector} & \code{0x01} & Mapper address, assignment identifier, partition identifier, number of partitions, and job AOI. \\
 \code{AssignMapper} & \code{0x02} & Reducer address, assignment identifier, and expected Collector count. \\
 \code{AssignReducer} & \code{0x03} & Ground-station address, assignment identifier, and expected Mapper count. \\
 \code{MapperReady} & \code{0x04} & Assignment identifier. \\
@@ -2072,6 +2072,7 @@ The assignment payloads have the following fixed layouts:
 \code{AssignCollector} & Mapper address & 16 bits & Mapper that receives the Collector output. \\
  & Assignment identifier & 8 bits & Collector assignment within the job. \\
  & Partition identifier & 8 bits & Data partition contributed by the Collector. \\
+ & Number of partitions & 8 bits & Total partitions assigned for the job. \\
  & AOI upper-left latitude & 32 bits & Northern AOI boundary. \\
  & AOI upper-left longitude & 32 bits & Western AOI boundary. \\
  & AOI lower-right latitude & 32 bits & Southern AOI boundary. \\

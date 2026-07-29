@@ -228,6 +228,7 @@ pub async fn mapper_ready<
             .mapper_addr(state.plan.mappers[state.plan.assignment[i]])
             .assignment_id(i as u8)
             .partition_id(i as u8)
+            .partition_count(state.plan.collectors.len() as u8)
             .geo_aoi(state.geo_aoi)
             .build();
         let m = SpaceCompMessage::builder()

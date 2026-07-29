@@ -66,8 +66,8 @@ const NUM_SATS: u8 = bindings::SPACECOMP_WORDCOUNT_NUM_SATS as u8;
 const MAX_CHUNK: usize = 256;
 const MAX_RECORD_BATCH: usize = 500;
 
-fn partition_text(partition_id: u8) -> &'static [u8] {
-    if partition_id >= NUM_SATS {
+fn partition_text(partition_id: u8, partition_count: u8) -> &'static [u8] {
+    if partition_count == 0 || partition_id >= partition_count {
         return &[];
     }
 
@@ -75,11 +75,11 @@ fn partition_text(partition_id: u8) -> &'static [u8] {
         if partition == 0 {
             return 0;
         }
-        if partition == NUM_SATS as usize {
+        if partition == partition_count as usize {
             return SAMPLE_TEXT.len();
         }
 
-        let mut offset = partition * SAMPLE_TEXT.len() / NUM_SATS as usize;
+        let mut offset = partition * SAMPLE_TEXT.len() / partition_count as usize;
         while offset < SAMPLE_TEXT.len() && SAMPLE_TEXT[offset] != b' ' {
             offset += 1;
         }
@@ -97,19 +97,21 @@ mod tests {
 
     #[test]
     fn partitions_cover_the_sample_without_overlap() {
-        let mut offset = 0;
-        for partition_id in 0..NUM_SATS {
-            let partition = partition_text(partition_id);
-            assert_eq!(partition, &SAMPLE_TEXT[offset..offset + partition.len()]);
-            offset += partition.len();
+        for partition_count in 1..=NUM_SATS {
+            let mut offset = 0;
+            for partition_id in 0..partition_count {
+                let partition = partition_text(partition_id, partition_count);
+                assert_eq!(partition, &SAMPLE_TEXT[offset..offset + partition.len()]);
+                offset += partition.len();
+            }
+            assert_eq!(offset, SAMPLE_TEXT.len());
         }
-        assert_eq!(offset, SAMPLE_TEXT.len());
     }
 
     #[test]
     fn internal_partition_boundaries_are_spaces() {
         for partition_id in 1..NUM_SATS {
-            let partition = partition_text(partition_id);
+            let partition = partition_text(partition_id, NUM_SATS);
             assert_eq!(partition.first(), Some(&b' '));
         }
     }
@@ -125,7 +127,7 @@ impl SpaceComp for WordCount2 {
         assignment: CollectAssignment,
         mut tx: impl Tx,
     ) -> Result<(), SpaceCompError> {
-        let partition = partition_text(assignment.partition_id());
+        let partition = partition_text(assignment.partition_id(), assignment.partition_count());
         let mut chunks = 0usize;
         for chunk in partition.chunks(MAX_CHUNK) {
             tx.send(chunk).await?;

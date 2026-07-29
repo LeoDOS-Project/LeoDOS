@@ -275,14 +275,16 @@ pub trait SpaceComp {
 #[derive(Debug, Clone, Copy)]
 pub struct CollectAssignment {
     partition_id: u8,
+    partition_count: u8,
     geo_aoi: GeoAoi,
 }
 
 impl CollectAssignment {
     /// Creates the input for one Collector invocation.
-    pub fn new(partition_id: u8, geo_aoi: GeoAoi) -> Self {
+    pub fn new(partition_id: u8, partition_count: u8, geo_aoi: GeoAoi) -> Self {
         Self {
             partition_id,
+            partition_count,
             geo_aoi,
         }
     }
@@ -290,6 +292,11 @@ impl CollectAssignment {
     /// Returns the identifier for the Collector's data partition.
     pub fn partition_id(&self) -> u8 {
         self.partition_id
+    }
+
+    /// Returns the total number of data partitions assigned for the job.
+    pub fn partition_count(&self) -> u8 {
+        self.partition_count
     }
 
     /// Returns the geographic area from which the Collector acquires data.
@@ -730,7 +737,11 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                             ))
                         };
                         let assignment_id = p.assignment_id();
-                        let assignment = CollectAssignment::new(p.partition_id(), p.geo_aoi());
+                        let assignment = CollectAssignment::new(
+                            p.partition_id(),
+                            p.partition_count(),
+                            p.geo_aoi(),
+                        );
                         collectors
                             .push(job_id)
                             .map_err(|_| SpaceCompError::QueueFull)?;
