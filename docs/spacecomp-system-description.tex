@@ -501,10 +501,18 @@ satellite links; dotted continuations show that the grid wraps into a torus.}
 
 SpaceCoMP assumes that neighbouring satellites in the constellation grid
 communicate over \emph{ISLs (inter-satellite links)}. An ISL is a communication
-link between two satellites. A satellite has direct communication links only to
-its ISL neighbours and to a visible ground station. A satellite has \emph{LOS
-(line-of-sight)} to a ground station when it is above that station's configured
-minimum elevation angle.
+link between two satellites. ISLs within one orbital plane remain stable because
+the satellites move together. At any time, one part of the constellation is
+ascending, with satellites moving north, while the other is descending, with
+satellites moving south. Cross-plane ISLs connect satellites in adjacent
+orbital planes and remain stable within either part. At the boundary between
+them, satellites move in opposite directions, so which satellites are connected
+by a cross-plane ISL changes over time. SpaceCoMP therefore treats cross-plane
+ISLs across this boundary as unstable.
+
+A satellite has direct communication links only to its ISL neighbours and to a
+visible ground station. A satellite has \emph{LOS (line-of-sight)} to a ground
+station when it is above that station's configured minimum elevation angle.
 When two satellites are not direct neighbours, communication between them
 follows the ISL grid through intermediate satellites. For ground communication,
 a satellite with LOS to a ground station acts as the \emph{gateway} between the
@@ -682,9 +690,10 @@ After a job reaches the coordinator, the coordinator derives a plan that
 assigns selected satellites to the collector, mapper, and reducer roles. To
 build that plan, the coordinator projects the AOI onto the constellation grid,
 selects collector satellites, selects mapper satellites, chooses one reducer,
-and assigns each collector to a mapper. When a job must avoid unstable
-cross-plane links near the ascending-descending boundary, plan construction
-restricts that job to satellites in the ascending part of the constellation.
+and assigns each collector to a mapper. The job's \code{ascending\_only}
+parameter determines whether Collector selection is restricted to satellites in
+the ascending part of the constellation. Setting this parameter avoids
+selecting Collectors on both sides of the unstable boundary.
 For collector-to-mapper pairing, SpaceCoMP provides a Hungarian solver and a
 Jonker-Volgenant solver for the same linear assignment problem; both minimize
 communication cost between selected collectors and candidate mappers.
