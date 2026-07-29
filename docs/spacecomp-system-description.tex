@@ -1291,16 +1291,15 @@ covers every packet received before the timer expired.
 \label{fig:srspp-ack-timing}
 \end{figure}
 
-\Needspace{12\baselineskip}
 \subsubsection{Reassembly}
 
 SRSPP appends the payload of every packet received in order to a reassembly
 buffer. When a packet arrives out of order, its payload cannot yet be appended
-because an earlier packet is missing. The Fast Reassembler stores such payloads
-in separate fixed-size slots, the Packed Reassembler stores them in a separate
-contiguous buffer, and the Lite Reassembler stores them in the reassembly buffer
-itself. Each payload remains stored until the missing packet arrives. These three
-mechanisms offer different tradeoffs between memory use and computation:
+because an earlier packet is missing. SRSPP therefore keeps the payload in
+temporary storage at the receiver until the missing packet arrives. This
+storage may be separate from or shared with the reassembly buffer. SRSPP
+provides three ways to organize this storage, with different tradeoffs between
+memory use and computation:
 
 \begin{itemize}
 \item \textbf{Fast Reassembler.} Prioritizes speed by reserving one slot for each
