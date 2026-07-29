@@ -183,15 +183,11 @@ coordinator for that job. The coordinator receives the submitted job and assigns
 satellites one of three roles: \emph{collector}, \emph{mapper}, or
 \emph{reducer}.
 
-Every satellite runs the same application binary. The role assigned to a
-satellite determines which application method it runs for that job. A collector
-runs \emph{Collect}, which acquires one partition of data for the AOI. A mapper
-runs \emph{Map}, which processes the outputs from its assigned collectors. A
-reducer runs \emph{Reduce}, which receives the mapper outputs and emits the final
-result.
-
-In prose, \emph{SpaceCoMP} names the programming model. Rust identifiers use
-\code{SpaceComp}, following the capitalization used for Rust type names.
+The role assigned to a satellite determines which application method it runs
+for that job. A collector runs \emph{Collect}, which acquires one partition of
+data for the AOI. A mapper runs \emph{Map}, which processes the outputs from its
+assigned collectors. A reducer runs \emph{Reduce}, which receives the mapper
+outputs and emits the final result.
 
 \subsection{Document Overview}
 
