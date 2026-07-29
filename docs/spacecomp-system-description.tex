@@ -1354,16 +1354,17 @@ discarded before that ID is assigned again.
 
 This assumption is justified by the behavior of ISL routing and communication
 with ground. Communication over ISLs is fast, and routing selects each next hop
-deterministically. Packets are forwarded promptly or discarded; routers do not
-retain them for later delivery. A packet that is not delivered therefore
-cannot reappear after a long delay. When a receiver is temporarily
-unreachable, delay-tolerant delivery stores complete messages before
-segmentation, so no Space Packets are created until transmission can begin. If
-contact with ground ends after transmission has begun, the connection remains
-open while the sender retransmits unacknowledged packets. Its ID is released
-only after the End-of-stream packet has been acknowledged. These properties
-make it unlikely that a packet from a closed connection remains in flight
-while another 256 connections are opened between the same sender and receiver.
+deterministically. Routers temporarily store packets in buffers until the
+underlying data link is ready to send them. These buffers do not provide
+long-term storage: packets are forwarded promptly or discarded, so a packet
+cannot reappear after a long delay. When a receiver is temporarily unreachable,
+delay-tolerant delivery stores complete messages before segmentation, so no
+Space Packets are created until transmission can begin. If contact with ground
+ends after transmission has begun, the connection remains open while the sender
+retransmits unacknowledged packets. Its ID is released only after the
+End-of-stream packet has been acknowledged. These properties make it unlikely
+that a packet from a closed connection remains in flight while another 256
+connections are opened between the same sender and receiver.
 
 \Needspace{5\baselineskip}
 If this assumption is violated, a packet from the earlier connection may have
