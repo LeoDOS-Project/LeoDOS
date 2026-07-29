@@ -221,11 +221,7 @@ performed by the three roles.
 \begin{lstlisting}[style=rustblock]
 pub trait SpaceComp {
     fn init(&mut self) -> Result<(), SpaceCompError> { Ok(()) }
-    async fn collect(
-        &self,
-        assignment: CollectAssignment,
-        tx: impl Tx,
-    ) -> Result<(), SpaceCompError>;
+    async fn collect(&self, assignment: CollectAssignment, tx: impl Tx) -> Result<(), SpaceCompError>;
     async fn map(&self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError>;
     async fn reduce(&self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError>;
 }
@@ -235,13 +231,9 @@ An application implements that trait for its own type:
 
 \begin{lstlisting}[style=rustblock]
 impl SpaceComp for MyApp {
-    async fn collect(
-        &self,
-        assignment: CollectAssignment,
-        tx: impl Tx,
-    ) -> Result<(), SpaceCompError> { ... }
-    async fn map(&self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError> { ... }
-    async fn reduce(&self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError> { ... }
+    async fn collect(&self, assignment: CollectAssignment, tx: impl Tx) -> Result<(), SpaceCompError> {...}
+    async fn map(&self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError> {...}
+    async fn reduce(&self, rx: impl Rx, tx: impl Tx) -> Result<(), SpaceCompError> {...}
 }
 \end{lstlisting}
 
@@ -379,7 +371,7 @@ outputs. Helper functions such as \code{read\_partition} and \code{transform}
 are application code, not SpaceCoMP interface methods.
 
 \Needspace{16\baselineskip}
-\begin{lstlisting}[style=rustblock]
+\begin{lstlisting}[style=rustblock,basicstyle=\ttfamily\fontsize{6.9pt}{8pt}\selectfont]
 pub struct MyApp;
 
 impl MyApp {
@@ -387,11 +379,7 @@ impl MyApp {
 }
 
 impl SpaceComp for MyApp {
-    async fn collect(
-        &self,
-        assignment: CollectAssignment,
-        mut out: impl Tx,
-    ) -> Result<(), SpaceCompError> {
+    async fn collect(&self, assignment: CollectAssignment, mut out: impl Tx) -> Result<(), SpaceCompError> {
         let bytes = read_partition(assignment.partition_id(), assignment.geo_aoi())?;
         out.send(&bytes).await?;
         Ok(())
