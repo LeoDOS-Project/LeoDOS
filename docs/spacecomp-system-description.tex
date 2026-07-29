@@ -711,6 +711,8 @@ same time when their resource use does not conflict. SpaceCoMP does not schedule
 access when two jobs require the same satellite, link, or ground contact at the
 same time.
 
+\subsection{Job Lifecycle}
+
 After planning, the coordinator prepares the receiving roles before the
 Collectors begin sending data. It first assigns the Reducer and waits for a
 \code{ReducerReady} message. It then assigns the Mappers and waits for one
@@ -718,17 +720,6 @@ Collectors begin sending data. It first assigns the Reducer and waits for a
 Collectors. These confirmations are necessary because assignment messages sent
 to different satellites may follow different routes and arrive in a different
 order.
-
-A Collector assignment contains the Mapper address, the job AOI, and a
-partition identifier. Each selected Collector contributes one partition: the
-data it acquires for that AOI. A Mapper assignment contains the Reducer address
-and the number of Collectors whose output the Mapper must wait for. A Reducer
-assignment contains the target ground-station address and the number of Mapper
-outputs expected by the Reducer. The Reducer sends the result to that address, and ISL routing selects
-the gateway used to reach it. The coordinator also gives each assignment an
-identifier used by readiness and failure messages.
-
-\subsection{Job Lifecycle}
 
 \begin{figure}[H]
 \centering
@@ -795,6 +786,15 @@ payload layouts.
 \end{tabular}
 \endgroup
 \end{table}
+
+A Collector assignment contains the Mapper address, the job AOI, and a
+partition identifier. Each selected Collector contributes one partition: the
+data it acquires for that AOI. A Mapper assignment contains the Reducer address
+and the number of Collectors whose output the Mapper must wait for. A Reducer
+assignment contains the target ground-station address and the number of Mapper
+outputs expected by the Reducer. The Reducer sends the result to that address,
+and ISL routing selects the gateway used to reach it. The coordinator also
+gives each assignment an identifier used by readiness and failure messages.
 
 Data produced by Collect, Map, or Reduce is stream-oriented, so each method may
 send multiple messages. When application code finishes writing data, the
