@@ -1,5 +1,6 @@
 use crate::network::spp::SequenceCount;
 use crate::network::spp::SequenceFlag;
+use heapless::Vec;
 
 use super::super::super::assert_valid_window_size;
 use super::super::DataOutcome;
@@ -7,7 +8,6 @@ use super::super::GapOutcome;
 use super::super::ReceiverBackend;
 use super::super::ReceiverError;
 use super::super::base::ReceiverBase;
-use super::super::utils::Bitset;
 use super::super::utils::SlotMap;
 
 /// Fastest backend — O(1) insert and O(1) delivery.
@@ -16,26 +16,27 @@ use super::super::utils::SlotMap;
 /// memory: both buffering an out-of-order segment and delivering
 /// a run of consecutive segments are constant-time per packet.
 ///
-/// Stores out-of-order segments in `WIN` fixed MTU-sized slots
-/// indexed by `seq % WIN`. Each slot reserves a full MTU even
-/// for shorter payloads.
+/// Stores out-of-order segments in `SLOTS` fixed MTU-sized slots.
+/// Each slot reserves a full MTU even for shorter payloads.
 ///
-/// Static memory: `WIN × MTU` (reorder) + `REASM` (reassembly).
+/// Static memory: `SLOTS × MTU` (reorder) + `REASM` (reassembly).
 ///
-/// * `WIN` — receive window (number of slots)
+/// * `WIN` — receive window
 /// * `MTU` — maximum segment payload size
 /// * `REASM` — reassembly buffer size
-/// * `TOTAL` — total slot storage (`WIN * MTU`)
-pub struct FastReceiver<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
+/// * `SLOTS` — number of out-of-order packet slots
+pub struct FastReceiver<const WIN: usize, const MTU: usize, const REASM: usize, const SLOTS: usize>
 {
     /// Sequence tracking state.
     base: ReceiverBase,
-    /// Bitset tracking which window slots hold buffered segments.
-    occupied: Bitset<WIN>,
+    /// Maps sequence positions in the receive window to storage slots.
+    slot_for_sequence: [Option<usize>; WIN],
+    /// Slots available for newly received out-of-order packets.
+    free_slots: Vec<usize, SLOTS>,
     /// Fixed-size slot storage for out-of-order payloads.
-    slots: SlotMap<TOTAL, WIN, MTU>,
+    slots: SlotMap<SLOTS, MTU>,
     /// Per-slot sequence flags for buffered segments.
-    flags: [SequenceFlag; WIN],
+    flags: [SequenceFlag; SLOTS],
     /// Buffer for reassembling segmented messages.
     reassembly: [u8; REASM],
     /// Current write position in the reassembly buffer.
@@ -46,22 +47,27 @@ pub struct FastReceiver<const WIN: usize, const MTU: usize, const REASM: usize, 
     complete_message_len: Option<usize>,
 }
 
-impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize> ReceiverBackend
-    for FastReceiver<WIN, MTU, REASM, TOTAL>
+impl<const WIN: usize, const MTU: usize, const REASM: usize, const SLOTS: usize> ReceiverBackend
+    for FastReceiver<WIN, MTU, REASM, SLOTS>
 {
     fn new() -> Self {
         const { assert_valid_window_size::<WIN>() };
         const {
             assert!(
-                TOTAL >= WIN.saturating_mul(MTU),
-                "FastReceiver storage must hold one receive window"
+                SLOTS <= WIN,
+                "FastReceiver cannot use more slots than its receive window"
             )
         };
+        let mut free_slots = Vec::new();
+        for slot in (0..SLOTS).rev() {
+            let _ = free_slots.push(slot);
+        }
         Self {
             base: ReceiverBase::new(),
-            occupied: Bitset::new(),
+            slot_for_sequence: [None; WIN],
+            free_slots,
             slots: SlotMap::new(),
-            flags: [SequenceFlag::default(); WIN],
+            flags: [SequenceFlag::default(); SLOTS],
             reassembly: [0u8; REASM],
             reassembly_len: 0,
             reassembly_in_progress: false,
@@ -86,19 +92,17 @@ impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
                 self.deliver_packet(flags, payload)?;
                 self.base.advance();
                 self.deliver_buffered()?;
-            } else {
-                self.store_ooo(seq.value(), flags, payload);
+            } else if self.store_ooo(seq.value(), flags, payload) {
                 self.base.record_buffered(distance);
             }
         } else if distance < Self::MAX_AHEAD {
-            if !self.base.is_buffered(distance) {
-                self.store_ooo(seq.value(), flags, payload);
+            if !self.base.is_buffered(distance) && self.store_ooo(seq.value(), flags, payload) {
                 self.base.record_buffered(distance);
             }
         }
 
         let progressed = self.base.expected_seq_raw() != seq_before;
-        let has_gap = self.occupied.any();
+        let has_gap = self.has_buffered();
         Ok(DataOutcome {
             progressed,
             has_gap,
@@ -117,7 +121,7 @@ impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
         self.base.advance();
         self.deliver_buffered()?;
 
-        let has_gap = self.occupied.any();
+        let has_gap = self.has_buffered();
         Ok(GapOutcome { has_gap })
     }
 
@@ -147,7 +151,7 @@ impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
             result,
             DataOutcome {
                 progressed: self.base.expected_seq_raw() != seq_before,
-                has_gap: self.occupied.any(),
+                has_gap: self.has_buffered(),
             },
         )))
     }
@@ -161,26 +165,30 @@ impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
     }
 }
 
-impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
-    FastReceiver<WIN, MTU, REASM, TOTAL>
+impl<const WIN: usize, const MTU: usize, const REASM: usize, const SLOTS: usize>
+    FastReceiver<WIN, MTU, REASM, SLOTS>
 {
     /// Maximum forward distance accepted for out-of-order packets.
     const MAX_AHEAD: u16 = WIN as u16;
 
-    /// Map a raw sequence number to a window slot index.
-    fn slot_idx(seq: u16) -> usize {
+    /// Map a raw sequence number to its logical position in the receive window.
+    fn sequence_idx(seq: u16) -> usize {
         seq as usize % WIN
     }
 
     /// Store an out-of-order segment into a fixed slot.
-    fn store_ooo(&mut self, seq: u16, flags: SequenceFlag, payload: &[u8]) {
-        let idx = Self::slot_idx(seq);
-        if self.occupied.is_set(idx) {
-            return;
+    fn store_ooo(&mut self, seq: u16, flags: SequenceFlag, payload: &[u8]) -> bool {
+        let sequence_idx = Self::sequence_idx(seq);
+        if self.slot_for_sequence[sequence_idx].is_some() {
+            return true;
         }
-        self.slots.write(idx, payload);
-        self.flags[idx] = flags;
-        self.occupied.set(idx);
+        let Some(slot) = self.free_slots.pop() else {
+            return false;
+        };
+        self.slots.write(slot, payload);
+        self.flags[slot] = flags;
+        self.slot_for_sequence[sequence_idx] = Some(slot);
+        true
     }
 
     /// Deliver consecutive buffered segments starting from the expected sequence.
@@ -188,19 +196,23 @@ impl<const WIN: usize, const MTU: usize, const REASM: usize, const TOTAL: usize>
         let mut temp = [0u8; MTU];
         while self.complete_message_len.is_none() {
             let seq = self.base.expected_seq_raw();
-            let idx = Self::slot_idx(seq);
-            if !self.occupied.is_set(idx) {
+            let sequence_idx = Self::sequence_idx(seq);
+            let Some(slot) = self.slot_for_sequence[sequence_idx] else {
                 break;
-            }
+            };
 
-            let flags = self.flags[idx];
-            self.occupied.clear(idx);
-
-            let len = self.slots.read(idx, &mut temp);
+            let flags = self.flags[slot];
+            let len = self.slots.read(slot, &mut temp);
             self.deliver_packet(flags, &temp[..len])?;
+            self.slot_for_sequence[sequence_idx] = None;
+            let _ = self.free_slots.push(slot);
             self.base.advance();
         }
         Ok(())
+    }
+
+    fn has_buffered(&self) -> bool {
+        self.free_slots.len() < SLOTS
     }
 
     /// Append or complete a packet into the reassembly buffer based on its flags.

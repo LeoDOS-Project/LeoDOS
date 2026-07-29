@@ -7,6 +7,7 @@ pub mod utils;
 /// Receiver backends with different performance and memory tradeoffs.
 pub mod reassembly;
 
+pub use reassembly::dumb::DumbReceiver;
 pub use reassembly::fast::FastReceiver;
 pub use reassembly::lite::LiteReceiver;
 pub use reassembly::packed::PackedReceiver;
@@ -615,7 +616,7 @@ mod tests {
     }
 
     backend_tests!(packed, PackedReceiver<8, 512, 4096, 8192>);
-    backend_tests!(fast, FastReceiver<8, 512, 8192, 4096>);
+    backend_tests!(fast, FastReceiver<8, 512, 8192, 8>);
     backend_tests!(lite, LiteReceiver<4096, 8, 512>);
 
     // Segmented reassembly tests — not applicable to LiteReceiver
@@ -640,16 +641,15 @@ mod tests {
         use super::*;
         #[test]
         fn segmented_message() {
-            test_segmented_message::<FastReceiver<8, 512, 8192, 4096>>()
+            test_segmented_message::<FastReceiver<8, 512, 8192, 8>>()
         }
         #[test]
         fn progress_timeout_discards_partial() {
-            test_progress_timeout_discards_partial::<FastReceiver<8, 512, 8192, 4096>>()
+            test_progress_timeout_discards_partial::<FastReceiver<8, 512, 8192, 8>>()
         }
         #[test]
         fn later_segmented_message_is_retained() {
-            test_segmented_message_waits_for_previous_consumption::<FastReceiver<8, 512, 8192, 4096>>(
-            )
+            test_segmented_message_waits_for_previous_consumption::<FastReceiver<8, 512, 8192, 8>>()
         }
     }
 
@@ -665,7 +665,7 @@ mod tests {
 
     #[test]
     fn fast_receiver_seq_wraparound() {
-        let mut rx: FastReceiver<8, 512, 8192, 4096> = FastReceiver::new();
+        let mut rx: FastReceiver<8, 512, 8192, 8> = FastReceiver::new();
         let mut ack_state = AckState::new(&make_config(), test_remote_address());
 
         for i in 0..SequenceCount::MAX {
@@ -748,14 +748,130 @@ mod tests {
     }
 
     #[test]
-    fn packed_receiver_storage_covers_one_receive_window() {
-        assert_eq!(reassembly::packed::required_buffer_capacity(8, 512), 4096);
-
-        let mut receiver: PackedReceiver<4, 4, 16, 16> = PackedReceiver::new();
+    fn packed_receiver_rejects_packet_larger_than_configured_payload() {
+        let mut receiver: PackedReceiver<4, 4, 4, 16> = PackedReceiver::new();
         assert_eq!(
             receiver.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[0; 5]),
             Err(ReceiverError::PacketTooLarge)
         );
+    }
+
+    #[test]
+    fn dumb_receiver_discards_out_of_order_packet_until_retransmission() {
+        let mut receiver: DumbReceiver<4, 16> = DumbReceiver::new();
+        let mut ack_state = AckState::new(&make_config(), test_remote_address());
+
+        let discarded = receiver
+            .handle_data(SequenceCount::from(1), SequenceFlag::Last, b"B")
+            .unwrap();
+        let ack = ack_state
+            .on_data(discarded, receiver.expected_seq(), receiver.recv_bitmap())
+            .ack
+            .unwrap();
+        assert_eq!(ack.selective_bitmap, 0);
+        assert!(!receiver.has_message());
+
+        receiver
+            .handle_data(SequenceCount::from(0), SequenceFlag::First, b"A")
+            .unwrap();
+        receiver
+            .handle_data(SequenceCount::from(1), SequenceFlag::Last, b"B")
+            .unwrap();
+        consume_and_compare(&mut receiver, b"AB");
+    }
+
+    #[test]
+    fn fast_receiver_slots_can_be_smaller_than_receive_window() {
+        let mut receiver: FastReceiver<4, 4, 16, 1> = FastReceiver::new();
+        let mut ack_state = AckState::new(&make_config(), test_remote_address());
+
+        let retained = receiver
+            .handle_data(SequenceCount::from(1), SequenceFlag::Continuation, b"B")
+            .unwrap();
+        let retained_ack = ack_state
+            .on_data(retained, receiver.expected_seq(), receiver.recv_bitmap())
+            .ack
+            .unwrap();
+        assert_ne!(retained_ack.selective_bitmap, 0);
+
+        let discarded = receiver
+            .handle_data(SequenceCount::from(2), SequenceFlag::Last, b"C")
+            .unwrap();
+        let discarded_ack = ack_state
+            .on_data(discarded, receiver.expected_seq(), receiver.recv_bitmap())
+            .ack
+            .unwrap();
+        assert_eq!(
+            discarded_ack.selective_bitmap,
+            retained_ack.selective_bitmap
+        );
+
+        receiver
+            .handle_data(SequenceCount::from(0), SequenceFlag::First, b"A")
+            .unwrap();
+        receiver
+            .handle_data(SequenceCount::from(2), SequenceFlag::Last, b"C")
+            .unwrap();
+        consume_and_compare(&mut receiver, b"ABC");
+    }
+
+    #[test]
+    fn packed_receiver_retransmits_when_temporary_storage_is_full() {
+        let mut receiver: PackedReceiver<4, 4, 4, 16> = PackedReceiver::new();
+        let mut ack_state = AckState::new(&make_config(), test_remote_address());
+
+        let retained = receiver
+            .handle_data(SequenceCount::from(1), SequenceFlag::Continuation, b"BBBB")
+            .unwrap();
+        let retained_ack = ack_state
+            .on_data(retained, receiver.expected_seq(), receiver.recv_bitmap())
+            .ack
+            .unwrap();
+        assert_ne!(retained_ack.selective_bitmap, 0);
+
+        let discarded = receiver
+            .handle_data(SequenceCount::from(2), SequenceFlag::Last, b"CCCC")
+            .unwrap();
+        let discarded_ack = ack_state
+            .on_data(discarded, receiver.expected_seq(), receiver.recv_bitmap())
+            .ack
+            .unwrap();
+        assert_eq!(
+            discarded_ack.selective_bitmap,
+            retained_ack.selective_bitmap
+        );
+
+        receiver
+            .handle_data(SequenceCount::from(0), SequenceFlag::First, b"AAAA")
+            .unwrap();
+        receiver
+            .handle_data(SequenceCount::from(2), SequenceFlag::Last, b"CCCC")
+            .unwrap();
+        consume_and_compare(&mut receiver, b"AAAABBBBCCCC");
+    }
+
+    #[test]
+    fn packed_receiver_reclaims_partially_drained_storage() {
+        let mut receiver: PackedReceiver<5, 3, 6, 32> = PackedReceiver::new();
+
+        receiver
+            .handle_data(SequenceCount::from(1), SequenceFlag::Continuation, b"BBB")
+            .unwrap();
+        receiver
+            .handle_data(SequenceCount::from(3), SequenceFlag::Continuation, b"DDD")
+            .unwrap();
+        receiver
+            .handle_data(SequenceCount::from(0), SequenceFlag::First, b"AAA")
+            .unwrap();
+
+        receiver
+            .handle_data(SequenceCount::from(4), SequenceFlag::Last, b"EEE")
+            .unwrap();
+        receiver
+            .handle_data(SequenceCount::from(2), SequenceFlag::Continuation, b"CCC")
+            .unwrap();
+
+        consume_and_compare(&mut receiver, b"AAABBBCCCDDDEEE");
     }
 
     #[test]

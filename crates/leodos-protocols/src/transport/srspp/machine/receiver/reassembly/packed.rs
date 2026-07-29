@@ -65,12 +65,6 @@ impl<const WIN: usize, const MAX_PAYLOAD: usize, const BUF: usize, const REASM: 
 {
     fn new() -> Self {
         const { assert_valid_window_size::<WIN>() };
-        const {
-            assert!(
-                BUF >= required_buffer_capacity(WIN, MAX_PAYLOAD),
-                "PackedReceiver storage must hold one receive window"
-            )
-        };
         Self {
             base: ReceiverBase::new(),
             occupied: Bitset::new(),
@@ -100,13 +94,11 @@ impl<const WIN: usize, const MAX_PAYLOAD: usize, const BUF: usize, const REASM: 
                 self.deliver_packet(flags, payload)?;
                 self.base.advance();
                 self.deliver_buffered()?;
-            } else {
-                self.store_ooo(seq.value(), flags, payload)?;
+            } else if self.store_ooo(seq.value(), flags, payload) {
                 self.base.record_buffered(distance);
             }
         } else if distance < Self::MAX_AHEAD {
-            if !self.base.is_buffered(distance) {
-                self.store_ooo(seq.value(), flags, payload)?;
+            if !self.base.is_buffered(distance) && self.store_ooo(seq.value(), flags, payload) {
                 self.base.record_buffered(distance);
             }
         }
@@ -187,20 +179,21 @@ impl<const WIN: usize, const MAX_PAYLOAD: usize, const BUF: usize, const REASM: 
     }
 
     /// Store an out-of-order segment in the slab and record its metadata.
-    fn store_ooo(
-        &mut self,
-        seq: u16,
-        flags: SequenceFlag,
-        payload: &[u8],
-    ) -> Result<(), ReceiverError> {
+    fn store_ooo(&mut self, seq: u16, flags: SequenceFlag, payload: &[u8]) -> bool {
         let idx = Self::slot_idx(seq);
         if self.occupied.is_set(idx) {
-            return Ok(());
+            return true;
         }
-        let (offset, len) = self.slab.alloc(payload).ok_or(ReceiverError::BufferFull)?;
+        let allocation = self.slab.alloc(payload).or_else(|| {
+            self.compact_slab();
+            self.slab.alloc(payload)
+        });
+        let Some((offset, len)) = allocation else {
+            return false;
+        };
         self.slot_meta[idx] = SlotMeta { offset, len, flags };
         self.occupied.set(idx);
-        Ok(())
+        true
     }
 
     /// Deliver consecutive buffered segments starting from the expected sequence.
@@ -221,10 +214,49 @@ impl<const WIN: usize, const MAX_PAYLOAD: usize, const BUF: usize, const REASM: 
             self.occupied.clear(idx);
             self.base.advance();
         }
+        self.compact_slab();
+        Ok(())
+    }
+
+    /// Reclaim bytes belonging to payloads that have already been delivered.
+    fn compact_slab(&mut self) {
         if !self.occupied.any() {
             self.slab.clear();
+            return;
         }
-        Ok(())
+
+        let mut ordered: [Option<usize>; WIN] = [None; WIN];
+        let mut count = 0;
+        for idx in 0..WIN {
+            if !self.occupied.is_set(idx) {
+                continue;
+            }
+            let offset = self.slot_meta[idx].offset;
+            let mut insert_at = count;
+            for (position, entry) in ordered.iter().enumerate().take(count) {
+                if entry.is_some_and(|other| self.slot_meta[other].offset > offset) {
+                    insert_at = position;
+                    break;
+                }
+            }
+            for position in (insert_at..count).rev() {
+                ordered[position + 1] = ordered[position];
+            }
+            ordered[insert_at] = Some(idx);
+            count += 1;
+        }
+
+        let mut write_offset = 0;
+        for idx in ordered.into_iter().take(count).flatten() {
+            let meta = self.slot_meta[idx];
+            if meta.offset != write_offset {
+                self.slab
+                    .copy_within(meta.offset..meta.offset + meta.len, write_offset);
+                self.slot_meta[idx].offset = write_offset;
+            }
+            write_offset += meta.len;
+        }
+        self.slab.truncate(write_offset);
     }
 
     /// Append or complete a packet into the reassembly buffer based on its flags.
@@ -266,9 +298,4 @@ impl<const WIN: usize, const MAX_PAYLOAD: usize, const BUF: usize, const REASM: 
         }
         Ok(())
     }
-}
-
-/// Minimum storage needed to retain one receive window.
-pub const fn required_buffer_capacity(window_size: usize, maximum_packet_payload: usize) -> usize {
-    window_size.saturating_mul(maximum_packet_payload)
 }

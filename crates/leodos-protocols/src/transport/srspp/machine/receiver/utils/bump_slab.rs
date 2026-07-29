@@ -1,3 +1,5 @@
+use core::ops::Range;
+
 /// Append-only bump allocator over a fixed byte buffer.
 pub struct BumpSlab<const N: usize> {
     /// Backing byte storage.
@@ -29,6 +31,17 @@ impl<const N: usize> BumpSlab<N> {
     /// Get a slice of `len` bytes starting at `offset`.
     pub fn get(&self, offset: usize, len: usize) -> &[u8] {
         &self.data[offset..offset + len]
+    }
+
+    /// Move bytes within the slab.
+    pub fn copy_within(&mut self, range: Range<usize>, destination: usize) {
+        self.data.copy_within(range, destination);
+    }
+
+    /// Set the occupied prefix after callers have compacted live allocations.
+    pub fn truncate(&mut self, len: usize) {
+        debug_assert!(len <= self.len);
+        self.len = len;
     }
 
     /// Reset the allocator, freeing all space.
@@ -63,5 +76,16 @@ mod tests {
         let mut slab = BumpSlab::<4>::new();
         assert!(slab.alloc(&[1, 2, 3]).is_some());
         assert!(slab.alloc(&[4, 5]).is_none());
+    }
+
+    #[test]
+    fn bumpslab_compact_prefix() {
+        let mut slab = BumpSlab::<8>::new();
+        slab.alloc(&[1, 2, 3]).unwrap();
+        slab.alloc(&[4, 5]).unwrap();
+        slab.copy_within(3..5, 0);
+        slab.truncate(2);
+        assert_eq!(slab.get(0, 2), &[4, 5]);
+        assert!(slab.alloc(&[6, 7, 8, 9, 10, 11]).is_some());
     }
 }

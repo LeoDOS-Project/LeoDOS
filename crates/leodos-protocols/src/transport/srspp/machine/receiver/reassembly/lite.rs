@@ -219,7 +219,7 @@ impl<const REASM: usize, const WIN: usize, const MTU: usize> LiteReceiver<REASM,
         if matches!(flags, SequenceFlag::Last | SequenceFlag::Unsegmented)
             && self.message_ends.is_full()
         {
-            return Err(ReceiverError::BufferFull);
+            return Ok(false);
         }
         self.message_buf[start..end].copy_from_slice(payload);
 

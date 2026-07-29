@@ -168,10 +168,26 @@ the payload of the acknowledged packet.
 
 - [x] Preserve every out-of-order payload until it has been appended to the
   reassembly buffer.
-- [x] Derive temporary storage capacity from the receive window and maximum
-  packet payload.
+- [x] Compact the temporary buffer after payloads have been appended to the
+  reassembly buffer.
 - [x] Add a test with two missing packets, where a saved payload must survive
   the arrival of a later out-of-order packet.
+
+## Reassembler Storage
+
+The receive window limits the number of packets in flight, while each
+reassembler independently determines how many out-of-order packets it retains.
+A packet that cannot be retained remains unacknowledged and is retransmitted by
+the sender.
+
+- [x] Add a Dumb Receiver that discards every out-of-order packet.
+- [x] Configure the Fast Receiver with a number of fixed-size temporary slots
+  that may be smaller than the receive window.
+- [x] Configure the Packed Receiver with a temporary byte capacity that may be
+  smaller than one receive window.
+- [x] Leave an out-of-order packet unacknowledged when the selected receiver has
+  no storage available for it.
+- [x] Test reassembly after a previously discarded packet is retransmitted.
 
 ## Selective ACK Bitmap
 
@@ -196,8 +212,6 @@ continues from the retained packets.
 - [x] Retain a completed message until the receiving application consumes it.
 - [x] Apply backpressure when no storage is available for later packets instead
   of acknowledging data that cannot be retained.
-- [x] Reserve enough temporary storage for one receive window while a completed
-  message waits to be consumed.
 - [x] Acknowledge a retained packet without waiting for the earlier message to
   be consumed.
 - [x] Test two messages arriving before the first is consumed, including both
