@@ -713,14 +713,6 @@ same time.
 
 \subsection{Job Lifecycle}
 
-To assign a job, the coordinator first sends the Reducer its assignment and
-waits for a \code{ReducerReady} message. It then sends each Mapper its assignment
-and waits for a \code{MapperReady} message from every Mapper. Only after
-receiving these confirmations does the coordinator assign the Collectors, which
-then begin sending data. The confirmations are necessary because assignment
-messages sent to different satellites may follow different routes and arrive in
-a different order.
-
 \begin{figure}[H]
 \centering
 \begin{tikzpicture}[
@@ -757,6 +749,14 @@ a different order.
 flows from collectors to mappers, from mappers to the reducer, and from the
 reducer back toward ground.}
 \end{figure}
+
+To assign a job, the coordinator first sends the Reducer its assignment and
+waits for a \code{ReducerReady} message. It then sends each Mapper its assignment
+and waits for a \code{MapperReady} message from every Mapper. Only after
+receiving these confirmations does the coordinator assign the Collectors, which
+then begin sending data. The confirmations are necessary because assignment
+messages sent to different satellites may follow different routes and arrive in
+a different order.
 
 SpaceCoMP nodes exchange the following SpaceComp message types while a job runs.
 Appendix~\ref{sec:spacecomp-message-layouts} defines their numerical values and
