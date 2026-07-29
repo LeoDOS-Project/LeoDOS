@@ -275,10 +275,9 @@ check:
 	cd crates/leodos-protocols && cargo check --tests --features=cfs
 	cd crates/leodos-libcfs && cargo check
 	cd crates/leodos-spacecomp && cargo check --tests
-	cd apps/spacecomp_wildfire/fsw && cargo check
 	cd apps/spacecomp_wordcount/fsw && cargo check
 
-# Legacy NOS3 multi-satellite wildfire workflow. Kept for explicit
+# Legacy NOS3 multi-satellite workflow. Kept for explicit
 # NOS3 experiments only; the ping-pong demo does not use NOS3.
 MAX_ORB ?= 3
 MAX_SAT ?= 3
@@ -315,7 +314,6 @@ nos3-demo-up:
 		'CFE_APP, ci_lab, CI_Lab_AppMain, CI_LAB_APP, 80, 16384, 0x0, 0;' \
 		'CFE_APP, to_lab, TO_LAB_AppMain, TO_LAB_APP, 81, 32768, 0x0, 0;' \
 		'CFE_APP, router, ROUTER_AppMain, ROUTER_APP, 82, 65536, 0x0, 0;' \
-		'CFE_APP, sc_wildfire, SC_WILDFIRE_AppMain, WILDFIRE_APP, 90, 262144, 0x0, 0;' \
 		'CFE_APP, sb_echo, SB_ECHO_AppMain, SB_ECHO, 91, 32768, 0x0, 0;' \
 		'CFE_APP, ping, PING_AppMain, PING_APP, 92, 262144, 0x0, 0;' \
 		'!' > libs/nos3/fsw/build/exe/cpu1/cf/cfe_es_startup.scr

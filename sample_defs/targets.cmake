@@ -102,7 +102,7 @@ SET(FT_INSTALL_SUBDIR "host/functional-test")
 SET(MISSION_CPUNAMES cpu1)
 
 SET(cpu1_PROCESSORID 1)
-SET(cpu1_APPLIST ci_lab to_lab sch_lab router spacecomp_wildfire)
+SET(cpu1_APPLIST ci_lab to_lab sch_lab router)
 SET(cpu1_FILELIST cfe_es_startup.scr)
 SET(cpu1_SYSTEM i686-linux-gnu)
 
@@ -113,4 +113,3 @@ SET(cpu2_APPLIST ci_lab to_lab sch_lab)
 SET(cpu2_FILELIST cfe_es_startup.scr)
 SET(cpu2_SYSTEM i686-linux-gnu)
 # SET(cpu2_SYSTEM ppc-vxworks6.9)
-

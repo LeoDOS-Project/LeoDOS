@@ -21,7 +21,6 @@ members = [
     "apps/sb_echo/fsw",
     "apps/sch_lab/fsw",
     "apps/sim_client/fsw",
-    "apps/spacecomp_wildfire/fsw",
     "apps/spacecomp_wordcount/fsw",
     "apps/to_lab/fsw",
 ]

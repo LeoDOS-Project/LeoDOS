@@ -2346,20 +2346,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "spacecomp-wildfire"
-version = "0.1.0"
-dependencies = [
- "bindgen 0.72.1",
- "heapless",
- "leodos-analysis",
- "leodos-libcfs",
- "leodos-protocols",
- "leodos-spacecomp",
- "leodos-utils",
- "zerocopy",
-]
-
-[[package]]
 name = "spacecomp-wordcount"
 version = "0.1.0"
 dependencies = [
