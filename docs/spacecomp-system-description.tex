@@ -706,10 +706,13 @@ reducer near the center of the AOI to reduce mapper-to-reducer traffic. The
 resulting plan records the selected roles, collector-to-mapper assignment,
 grid-space AOI, reducer placement, and estimated job cost.
 
-The coordinator builds each job plan independently. Several jobs may run at the
-same time when their resource use does not conflict. SpaceCoMP does not schedule
-access when two jobs require the same satellite, link, or ground contact at the
-same time.
+Jobs are assigned one at a time. If a job is submitted while another job is
+being assigned, it waits in a queue. After assigning all roles, the coordinator
+discards the plan and begins assigning the next job. Assignment is
+sequential, but execution is not: several assigned jobs may run at the same time
+when their resource use does not conflict. SpaceCoMP does not schedule access
+when two jobs require the same satellite, link, or ground contact at the same
+time.
 
 \subsection{Job Lifecycle}
 
@@ -733,7 +736,7 @@ same time.
 \draw[msg] (0,-0.7) -- node[above,font=\scriptsize] {SubmitJob} (2.4,-0.7);
 \draw[msg] (2.4,-1.5) -- node[above,font=\scriptsize] {AssignReducer} (9.3,-1.5);
 \draw[msg] (9.3,-2.1) -- node[above,font=\scriptsize] {ReducerReady} (2.4,-2.1);
-\draw[msg] (2.4,-2.8) -- node[above,font=\scriptsize] {AssignMapper} (7.1,-2.8);
+\draw[msg] (2.4,-2.8) -- node[above,font=\scriptsize] {AssignMapper (one per Mapper)} (7.1,-2.8);
 \draw[msg] (7.1,-3.4) -- node[above,font=\scriptsize] {MapperReady (one per Mapper)} (2.4,-3.4);
 \draw[msg] (2.4,-4.1) -- node[above,font=\scriptsize] {AssignCollector} (4.9,-4.1);
 \draw[msg] (4.9,-4.8) -- node[above,font=\scriptsize] {CollectData} (7.1,-4.8);
@@ -751,12 +754,12 @@ reducer back toward ground.}
 \end{figure}
 
 To assign a job, the coordinator first sends the Reducer its assignment and
-waits for a \code{ReducerReady} message. It then sends each Mapper its assignment
-and waits for a \code{MapperReady} message from every Mapper. Only after
-receiving these confirmations does the coordinator assign the Collectors, which
-then begin sending data. The confirmations are necessary because assignment
-messages sent to different satellites may follow different routes and arrive in
-a different order.
+waits for a \code{ReducerReady} message. It then assigns one Mapper and waits
+for that Mapper's \code{MapperReady} message before assigning the next Mapper.
+After every Mapper has confirmed that it is ready, the coordinator assigns the
+Collectors, which then begin sending data. The confirmations are necessary
+because assignment messages sent to different satellites may follow different
+routes and arrive in a different order.
 
 SpaceCoMP nodes exchange the following SpaceComp message types while a job runs.
 Appendix~\ref{sec:spacecomp-message-layouts} defines their numerical values and
@@ -1633,10 +1636,10 @@ default configuration is:
 
 \begin{enumerate}
 \renewcommand{\labelenumi}{\arabic{enumi})}
-\item A node can run up to four Mapper roles and four Reducer roles at the same
-time.
-\item A coordinator can remember the return addresses of up to four submitted
-jobs while their results are pending.
+\item A node runs up to four Collector roles, four Mapper roles, and four
+Reducer roles at the same time.
+\item A coordinator retains one plan while assigning a job. The queue holds up
+to 256 additional submitted jobs.
 \item SRSPP supports up to four incoming connections at the same time. It
 reserves an 8192-byte buffer to reassemble data for each connection.
 \item SRSPP supports up to four outgoing connections at the same time. It
