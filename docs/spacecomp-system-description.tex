@@ -1453,7 +1453,7 @@ forwards the packet toward that satellite.
 
 The destination of a packet is encoded as a two-byte target address. Satellite
 addresses are derived from spacecraft IDs and the constellation dimensions,
-while ground stations use configured station IDs. The routing table contains
+while ground stations use configured station IDs. Routing uses a table containing
 the constellation geometry and the latitude and longitude associated with each
 ground-station ID. This table can be replaced while the router is running. A
 mission may deliver an updated table with a file-delivery protocol such as CFDP
@@ -1467,8 +1467,8 @@ algorithm that accounts for the constellation geometry, orbital inclination,
 and current time. It favors cross-plane links near the poles, where adjacent
 orbital planes are closer. LeoDOS also provides a Manhattan routing algorithm,
 which selects a shortest route through the constellation grid without
-considering physical link distance. A mission may define another routing
-algorithm.
+considering physical link distance. Custom routing algorithms may also be
+defined.
 
 \subsection{Flow Control}
 
@@ -1510,12 +1510,12 @@ is scoped to the SDLS state for one virtual channel on one space link. For that
 virtual channel, the sender and receiver must end up with matching symmetric
 key material and compatible SA state.
 
-Keys may originate on the ground. One practical option is a direct CFDP
-transfer from a ground station to a satellite in contact with that station.
-The transfer terminates at that satellite; updating another satellite requires
-a separate direct transfer during one of its ground contacts. After delivery,
-another satellite app or the SDLS integration verifies the file, imports the
-key material, and activates the key and SA state.
+A potential option for transferring new keys from ground stations directly to
+satellites is CFDP. A CFDP transfer terminates at the satellite in contact with
+the ground station; updating another satellite requires a separate direct
+transfer during one of its ground contacts. After delivery, another satellite
+app or the SDLS integration verifies the file, imports the key material, and
+activates the key and SA state.
 CCSDS 355.1-B-1, \emph{Space Data Link Security Protocol--Extended
 Procedures}, specifies these procedures.\footnote{\url{https://ccsds.org/Pubs/355x1b1.pdf}}
 
