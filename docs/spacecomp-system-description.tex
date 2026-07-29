@@ -280,9 +280,9 @@ role stops its work for the job and sends a \code{RoleFailure} message to the
 same destination that would have received its output. The receiving channel
 reports this as a failure rather than application data. A Mapper or Reducer
 decides whether the remaining input is sufficient to continue or whether it
-should send another \code{RoleFailure}. A Reducer that cannot produce a valid
-result sends the failure to ground. Failures in application code do not stop
-the satellite itself. The satellite can still listen for new jobs.
+should propagate the \code{RoleFailure}. A Reducer that cannot produce a valid
+result sends the failure to ground. Failures in application code do not stop the
+satellite itself. The satellite can still listen for new jobs.
 
 \subsection{Node Runtime}
 
