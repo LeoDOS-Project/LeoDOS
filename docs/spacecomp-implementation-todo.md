@@ -132,8 +132,10 @@ unacknowledged and SRSPP retransmits them.
 
 The SRSPP header contains an eight-bit connection ID. Sender and receiver state
 is keyed by sender address and connection ID, which permits concurrent
-connections between the same two addresses. Safe reuse after a connection
-closes remains open.
+connections between the same two addresses. Connection IDs are assigned
+sequentially for each sender and receiver and wrap after 255. The protocol
+assumes that packets from an earlier use have been delivered or discarded
+before the same ID is assigned again.
 
 - [x] Use the reserved byte as an 8-bit connection ID. Keep the four spare bits
   in the SRSPP control byte set to zero.
@@ -141,13 +143,14 @@ closes remains open.
 - [x] Assign a connection ID when SpaceComp creates a remote channel, and use
   it to associate end-of-stream with the correct job and message type.
 - [x] Identify each connection by source address and connection ID.
-- [x] Retain closed receiver state long enough to acknowledge duplicate
-  end-of-stream packets.
-- [x] Delay connection-ID reuse until end-of-stream is acknowledged and the
-  configured reuse delay has elapsed.
+- [ ] Assign connection IDs sequentially for each sender and receiver, wrapping
+  from 255 to 0.
+- [ ] Remove the connection reuse delay from SRSPP and SpaceCoMP configuration.
+- [ ] Retain enough information about closed connections to reject delayed
+  packets until their connection IDs wrap.
 - [x] Test concurrent channels between the same two satellites.
-- [x] Test a delayed packet from an old connection after its ID becomes
-  available for reuse.
+- [ ] Test delayed Data, ACK, and end-of-stream packets before and after
+  connection-ID wraparound.
 
 ## Capacity Configuration
 
