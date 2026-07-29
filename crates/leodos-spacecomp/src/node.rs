@@ -6,7 +6,7 @@ use core::cell::RefCell;
 use core::future::poll_fn;
 use core::task::Poll;
 use core::time::Duration;
-use heapless::Vec;
+use heapless::{Deque, Vec};
 use leodos_libcfs::cfe::es::pool::MemPool;
 use leodos_libcfs::cfe::es::system;
 use leodos_libcfs::cfe::evs::event;
@@ -97,8 +97,10 @@ pub mod default_limits {
     pub const OUTGOING_CONNECTIONS: usize = 4;
     /// Concurrent incoming SRSPP connections.
     pub const INCOMING_CONNECTIONS: usize = 4;
-    /// Entries retained for each role and for coordinator state.
+    /// Concurrent assignments of each role on one node.
     pub const JOBS: usize = 4;
+    /// Submitted jobs waiting for sequential assignment.
+    pub const PENDING_JOBS: usize = 256;
     /// Messages waiting in the local and role-input queues.
     pub const QUEUED_MESSAGES: usize = 32;
     /// Maximum bytes retained for one SpaceComp message.
@@ -321,6 +323,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             { default_limits::OUTGOING_CONNECTIONS },
             { default_limits::INCOMING_CONNECTIONS },
             { default_limits::JOBS },
+            { default_limits::PENDING_JOBS },
             { default_limits::QUEUED_MESSAGES },
             { default_limits::MESSAGE_BYTES },
             { default_limits::INPUT_CHANNELS },
@@ -333,9 +336,9 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
     ///
     /// The const parameters configure the SRSPP window, packet size, sender
     /// storage, out-of-order storage, reassembly storage, outgoing connections,
-    /// and incoming connections, followed by SpaceCoMP job entries, queued
-    /// messages, message size, input channels, role tasks, and bytes reserved
-    /// for each role task.
+    /// and incoming connections, followed by SpaceCoMP role entries, submitted
+    /// jobs waiting for assignment, queued messages, message size, input
+    /// channels, role tasks, and bytes reserved for each role task.
     pub fn start_with_limits<
         A: SpaceComp,
         const WIN: usize,
@@ -346,6 +349,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
         const MAX_TX: usize,
         const MAX_STREAMS: usize,
         const MAX_JOBS: usize,
+        const MAX_PENDING_JOBS: usize,
         const MAX_MESSAGES: usize,
         const MESSAGE_BYTES: usize,
         const MAX_INPUT_CHANNELS: usize,
@@ -369,6 +373,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                     MAX_TX,
                     MAX_STREAMS,
                     MAX_JOBS,
+                    MAX_PENDING_JOBS,
                     MAX_MESSAGES,
                     MESSAGE_BYTES,
                     MAX_INPUT_CHANNELS,
@@ -393,6 +398,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
         const MAX_TX: usize,
         const MAX_STREAMS: usize,
         const MAX_JOBS: usize,
+        const MAX_PENDING_JOBS: usize,
         const MAX_MESSAGES: usize,
         const MESSAGE_BYTES: usize,
         const MAX_INPUT_CHANNELS: usize,
@@ -485,7 +491,9 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             let mut collectors: Vec<u16, MAX_JOBS> = Vec::new();
             let mut mappers: Vec<MapperState, MAX_JOBS> = Vec::new();
             let mut reducers: Vec<ReducerState, MAX_JOBS> = Vec::new();
-            let mut coordinators: Vec<crate::coordinator::CoordinatorState, MAX_JOBS> = Vec::new();
+            let mut assignment: Option<crate::coordinator::AssignmentState> = None;
+            let mut pending_jobs: Deque<crate::coordinator::PendingJob, MAX_PENDING_JOBS> =
+                Deque::new();
             let mut streams: Vec<StreamContext, MAX_STREAMS> = Vec::new();
             let local_messages: RefCell<Vec<LocalMessage<MESSAGE_BYTES>, MAX_MESSAGES>> =
                 RefCell::new(Vec::new());
@@ -495,6 +503,14 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             let role_completions: RefCell<Vec<RoleCompletion, MAX_ROLE_TASKS>> =
                 RefCell::new(Vec::new());
             let mut role_tasks: Scope<MAX_ROLE_TASK_SIZE, MAX_ROLE_TASKS> = Scope::new();
+            let plan_limits = PlanLimits {
+                role_entries: MAX_JOBS,
+                outgoing_connections: MAX_TX,
+                incoming_connections: MAX_STREAMS,
+                local_messages: MAX_MESSAGES,
+                input_channels: MAX_INPUT_CHANNELS,
+                role_tasks: MAX_ROLE_TASKS,
+            };
             loop {
                 let local_message = poll_fn(|_| {
                     let mut queue = local_messages.borrow_mut();
@@ -663,39 +679,30 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                             log!("SubmitJob: source is not a ground station")?;
                             continue;
                         }
-                        if coordinators.iter().any(|state| state.job_id == job_id) {
+                        if assignment
+                            .as_ref()
+                            .is_some_and(|state| state.job_id() == job_id)
+                            || pending_jobs.iter().any(|job| job.job_id() == job_id)
+                        {
                             Err(SpaceCompError::Plan(
                                 "job identifier is already being coordinated",
                             ))
-                        } else if coordinators.is_full() {
-                            Err(SpaceCompError::QueueFull)
                         } else {
-                            let state = crate::coordinator::start(
+                            pending_jobs
+                                .push_back(crate::coordinator::PendingJob::new(job_id, job, source))
+                                .map_err(|_| SpaceCompError::QueueFull)?;
+                            crate::coordinator::start_next(
                                 &endpoint,
                                 &mut msg_buf,
                                 shell,
                                 point,
                                 address,
-                                source,
                                 &local_messages,
-                                PlanLimits {
-                                    role_entries: MAX_JOBS,
-                                    outgoing_connections: MAX_TX,
-                                    incoming_connections: MAX_STREAMS,
-                                    local_messages: MAX_MESSAGES,
-                                    input_channels: MAX_INPUT_CHANNELS,
-                                    role_tasks: MAX_ROLE_TASKS,
-                                },
-                                job_id,
-                                job,
+                                plan_limits,
+                                &mut pending_jobs,
+                                &mut assignment,
                             )
-                            .await;
-                            match state {
-                                Ok(state) => coordinators
-                                    .push(state)
-                                    .map_err(|_| SpaceCompError::QueueFull),
-                                Err(error) => Err(error),
-                            }
+                            .await
                         }
                     }
                     SpaceCompMessageType::AssignCollector => {
@@ -983,13 +990,15 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 continue;
                             }
                         };
-                        let Some(state) =
-                            coordinators.iter_mut().find(|state| state.job_id == job_id)
-                        else {
+                        let Some(state) = assignment.as_mut() else {
                             log!("ReducerReady: missing coordinator state")?;
                             continue;
                         };
-                        crate::coordinator::reducer_ready(
+                        if state.job_id() != job_id {
+                            log!("ReducerReady: readiness is for another job")?;
+                            continue;
+                        }
+                        let complete = crate::coordinator::reducer_ready(
                             &endpoint,
                             &mut msg_buf,
                             address,
@@ -998,7 +1007,23 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                             state,
                             payload.assignment_id(),
                         )
-                        .await
+                        .await?;
+                        if complete {
+                            assignment = None;
+                            crate::coordinator::start_next(
+                                &endpoint,
+                                &mut msg_buf,
+                                shell,
+                                point,
+                                address,
+                                &local_messages,
+                                plan_limits,
+                                &mut pending_jobs,
+                                &mut assignment,
+                            )
+                            .await?;
+                        }
+                        Ok(())
                     }
                     SpaceCompMessageType::MapperReady => {
                         let payload: ReadyPayload = match msg.parse_payload(ParseError::Ready) {
@@ -1008,24 +1033,38 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 continue;
                             }
                         };
-                        let Some(idx) =
-                            coordinators.iter().position(|state| state.job_id == job_id)
-                        else {
+                        let Some(state) = assignment.as_mut() else {
                             log!("MapperReady: missing coordinator state")?;
                             continue;
                         };
+                        if state.job_id() != job_id {
+                            log!("MapperReady: readiness is for another job")?;
+                            continue;
+                        }
                         let assigned = crate::coordinator::mapper_ready(
                             &endpoint,
                             &mut msg_buf,
                             address,
                             source,
                             &local_messages,
-                            &mut coordinators[idx],
+                            state,
                             payload.assignment_id(),
                         )
                         .await?;
                         if assigned {
-                            let _ = coordinators.swap_remove(idx);
+                            assignment = None;
+                            crate::coordinator::start_next(
+                                &endpoint,
+                                &mut msg_buf,
+                                shell,
+                                point,
+                                address,
+                                &local_messages,
+                                plan_limits,
+                                &mut pending_jobs,
+                                &mut assignment,
+                            )
+                            .await?;
                         }
                         Ok(())
                     }

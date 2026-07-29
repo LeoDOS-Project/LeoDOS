@@ -16,7 +16,7 @@ use crate::plan::Plan;
 use crate::plan::PlanLimits;
 use crate::readiness::AssignmentReadiness;
 use crate::transport::LocalMessage;
-use heapless::Vec;
+use heapless::{Deque, Vec};
 use leodos_libcfs::cfe::es::pool::MemPool;
 use leodos_libcfs::error::CfsError;
 use leodos_libcfs::log;
@@ -34,12 +34,40 @@ use crate::SpaceCompError;
 
 const MAX_SATELLITES: usize = 64;
 
-/// Coordinator state retained while downstream roles become ready.
-pub struct CoordinatorState {
-    pub job_id: u16,
+/// A submitted job waiting for its assignment phase.
+#[derive(Clone, Copy)]
+pub(crate) struct PendingJob {
+    job_id: u16,
+    job: Job,
+    result_addr: Address,
+}
+
+impl PendingJob {
+    pub(crate) const fn new(job_id: u16, job: Job, result_addr: Address) -> Self {
+        Self {
+            job_id,
+            job,
+            result_addr,
+        }
+    }
+
+    pub(crate) const fn job_id(&self) -> u16 {
+        self.job_id
+    }
+}
+
+/// State retained while one job is being assigned.
+pub struct AssignmentState {
+    job_id: u16,
     geo_aoi: GeoAoi,
     plan: Plan<MAX_SATELLITES>,
-    readiness: AssignmentReadiness<MAX_SATELLITES>,
+    readiness: AssignmentReadiness,
+}
+
+impl AssignmentState {
+    pub(crate) fn job_id(&self) -> u16 {
+        self.job_id
+    }
 }
 
 pub async fn send_message<
@@ -78,6 +106,61 @@ pub async fn send_message<
     Ok(())
 }
 
+/// Starts the first queued job when no other assignment is in progress.
+pub(crate) async fn start_next<
+    S: MessageStore,
+    R: Reachable,
+    Rb: ReceiverBackend,
+    const WIN: usize,
+    const MTU: usize,
+    const MAX_TX: usize,
+    const MAX_STREAMS: usize,
+    const MAX_LOCAL: usize,
+    const LOCAL_BYTES: usize,
+    const MAX_PENDING: usize,
+>(
+    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Rb, WIN, MTU, MAX_TX, MAX_STREAMS>,
+    buf: &mut [u8],
+    shell: Shell,
+    local_point: Point,
+    local_addr: Address,
+    local_messages: &RefCell<Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>>,
+    limits: PlanLimits,
+    pending: &mut Deque<PendingJob, MAX_PENDING>,
+    active: &mut Option<AssignmentState>,
+) -> Result<(), SpaceCompError> {
+    if active.is_some() {
+        return Ok(());
+    }
+
+    while let Some(job) = pending.pop_front() {
+        match start(
+            endpoint,
+            buf,
+            shell,
+            local_point,
+            local_addr,
+            job.result_addr,
+            local_messages,
+            limits,
+            job.job_id,
+            job.job,
+        )
+        .await
+        {
+            Ok(state) => {
+                *active = Some(state);
+                return Ok(());
+            }
+            Err(error) => {
+                log!("SpaceCoMP assignment job={}: {}", job.job_id, error)?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// Plans a submitted job and assigns its Reducer.
 pub(crate) async fn start<
     S: MessageStore,
@@ -100,7 +183,7 @@ pub(crate) async fn start<
     limits: PlanLimits,
     job_id: u16,
     job: Job,
-) -> Result<CoordinatorState, SpaceCompError> {
+) -> Result<AssignmentState, SpaceCompError> {
     let geo_aoi = job.geo_aoi();
     let plan: Plan<MAX_SATELLITES> = job.plan(shell, local_point).map_err(SpaceCompError::Plan)?;
     plan.validate_limits(local_point, limits)
@@ -124,21 +207,112 @@ pub(crate) async fn start<
     )
     .await?;
 
-    let readiness = AssignmentReadiness::new(
-        Address::Satellite(plan.reducer),
-        plan.mappers.iter().copied().map(Address::Satellite),
-    )
-    .map_err(SpaceCompError::Plan)?;
-
-    Ok(CoordinatorState {
+    Ok(AssignmentState {
         job_id,
         geo_aoi,
         plan,
-        readiness,
+        readiness: AssignmentReadiness::new(),
     })
 }
 
-/// Assigns Mappers after the Reducer confirms that it is ready.
+async fn assign_mapper<
+    S: MessageStore,
+    R: Reachable,
+    Rb: ReceiverBackend,
+    const WIN: usize,
+    const MTU: usize,
+    const MAX_TX: usize,
+    const MAX_STREAMS: usize,
+    const MAX_LOCAL: usize,
+    const LOCAL_BYTES: usize,
+>(
+    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Rb, WIN, MTU, MAX_TX, MAX_STREAMS>,
+    buf: &mut [u8],
+    local_addr: Address,
+    local_messages: &RefCell<Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>>,
+    state: &AssignmentState,
+    mapper: usize,
+) -> Result<(), SpaceCompError> {
+    let point = state
+        .plan
+        .mappers
+        .get(mapper)
+        .copied()
+        .ok_or(SpaceCompError::Plan("plan identifies an unknown mapper"))?;
+    let collector_count = state
+        .plan
+        .assignment
+        .iter()
+        .filter(|assignment| **assignment == mapper)
+        .count() as u8;
+    let payload = AssignMapperPayload::builder()
+        .reducer_addr(state.plan.reducer)
+        .assignment_id(mapper as u8)
+        .collector_count(collector_count)
+        .build();
+    let message = SpaceCompMessage::builder()
+        .buffer(buf)
+        .message_type(SpaceCompMessageType::AssignMapper)
+        .job_id(state.job_id)
+        .payload_len(size_of::<AssignMapperPayload>())
+        .build()?;
+    message.payload_mut().copy_from_slice(payload.as_bytes());
+    send_message(
+        endpoint,
+        local_addr,
+        local_messages,
+        Address::Satellite(point),
+        message.as_bytes(),
+    )
+    .await
+}
+
+async fn assign_collectors<
+    S: MessageStore,
+    R: Reachable,
+    Rb: ReceiverBackend,
+    const WIN: usize,
+    const MTU: usize,
+    const MAX_TX: usize,
+    const MAX_STREAMS: usize,
+    const MAX_LOCAL: usize,
+    const LOCAL_BYTES: usize,
+>(
+    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Rb, WIN, MTU, MAX_TX, MAX_STREAMS>,
+    buf: &mut [u8],
+    local_addr: Address,
+    local_messages: &RefCell<Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>>,
+    state: &AssignmentState,
+) -> Result<(), SpaceCompError> {
+    for (index, point) in state.plan.collectors.iter().enumerate() {
+        let payload = AssignCollectorPayload::builder()
+            .mapper_addr(state.plan.mappers[state.plan.assignment[index]])
+            .assignment_id(index as u8)
+            .partition_id(index as u8)
+            .partition_count(state.plan.collectors.len() as u8)
+            .geo_aoi(state.geo_aoi)
+            .build();
+        let message = SpaceCompMessage::builder()
+            .buffer(buf)
+            .message_type(SpaceCompMessageType::AssignCollector)
+            .job_id(state.job_id)
+            .payload_len(size_of::<AssignCollectorPayload>())
+            .build()?;
+        message.payload_mut().copy_from_slice(payload.as_bytes());
+        send_message(
+            endpoint,
+            local_addr,
+            local_messages,
+            Address::Satellite(*point),
+            message.as_bytes(),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Assigns the first Mapper after the Reducer confirms that it is ready.
+/// Returns `true` if the plan contains no Mappers and assignment is complete.
 pub async fn reducer_ready<
     S: MessageStore,
     R: Reachable,
@@ -155,47 +329,34 @@ pub async fn reducer_ready<
     local_addr: Address,
     source: Address,
     local_messages: &RefCell<Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>>,
-    state: &mut CoordinatorState,
+    state: &mut AssignmentState,
     assignment_id: u8,
-) -> Result<(), SpaceCompError> {
+) -> Result<bool, SpaceCompError> {
     if !state
         .readiness
-        .accept_reducer(source, assignment_id)
+        .expect_reducer(
+            source,
+            assignment_id,
+            Address::Satellite(state.plan.reducer),
+        )
         .map_err(SpaceCompError::Plan)?
     {
-        return Ok(());
+        return Ok(false);
     }
 
-    for (j, pt) in state.plan.mappers.iter().enumerate() {
-        let count = state.plan.assignment.iter().filter(|&&a| a == j).count() as u8;
-        let payload = AssignMapperPayload::builder()
-            .reducer_addr(state.plan.reducer)
-            .assignment_id(j as u8)
-            .collector_count(count)
-            .build();
-        let m = SpaceCompMessage::builder()
-            .buffer(buf)
-            .message_type(SpaceCompMessageType::AssignMapper)
-            .job_id(state.job_id)
-            .payload_len(size_of::<AssignMapperPayload>())
-            .build()?;
-        m.payload_mut().copy_from_slice(payload.as_bytes());
-        send_message(
-            endpoint,
-            local_addr,
-            local_messages,
-            Address::Satellite(*pt),
-            m.as_bytes(),
-        )
-        .await?;
+    if state.plan.mappers.is_empty() {
+        assign_collectors(endpoint, buf, local_addr, local_messages, state).await?;
+        state.readiness.complete();
+        return Ok(true);
     }
 
-    state.readiness.mappers_assigned();
-    Ok(())
+    assign_mapper(endpoint, buf, local_addr, local_messages, state, 0).await?;
+    state.readiness.wait_for_mapper(0);
+    Ok(false)
 }
 
-/// Records one Mapper readiness reply and assigns Collectors once all Mappers
-/// are ready. Returns `true` after the Collector assignments have been sent.
+/// Assigns the next Mapper after the previous Mapper confirms that it is ready.
+/// Returns `true` after every Mapper is ready and Collector assignments are sent.
 pub async fn mapper_ready<
     S: MessageStore,
     R: Reachable,
@@ -212,42 +373,44 @@ pub async fn mapper_ready<
     local_addr: Address,
     source: Address,
     local_messages: &RefCell<Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>>,
-    state: &mut CoordinatorState,
+    state: &mut AssignmentState,
     assignment_id: u8,
 ) -> Result<bool, SpaceCompError> {
+    let mapper = state
+        .readiness
+        .expected_mapper()
+        .map_err(SpaceCompError::Plan)?;
+    let mapper_addr = state
+        .plan
+        .mappers
+        .get(mapper)
+        .copied()
+        .map(Address::Satellite)
+        .ok_or(SpaceCompError::Plan("plan identifies an unknown mapper"))?;
     if !state
         .readiness
-        .accept_mapper(source, assignment_id)
+        .expect_mapper(source, assignment_id, mapper_addr)
         .map_err(SpaceCompError::Plan)?
     {
         return Ok(false);
     }
 
-    for (i, pt) in state.plan.collectors.iter().enumerate() {
-        let payload = AssignCollectorPayload::builder()
-            .mapper_addr(state.plan.mappers[state.plan.assignment[i]])
-            .assignment_id(i as u8)
-            .partition_id(i as u8)
-            .partition_count(state.plan.collectors.len() as u8)
-            .geo_aoi(state.geo_aoi)
-            .build();
-        let m = SpaceCompMessage::builder()
-            .buffer(buf)
-            .message_type(SpaceCompMessageType::AssignCollector)
-            .job_id(state.job_id)
-            .payload_len(size_of::<AssignCollectorPayload>())
-            .build()?;
-        m.payload_mut().copy_from_slice(payload.as_bytes());
-        send_message(
+    let next_mapper = mapper + 1;
+    if next_mapper < state.plan.mappers.len() {
+        assign_mapper(
             endpoint,
+            buf,
             local_addr,
             local_messages,
-            Address::Satellite(*pt),
-            m.as_bytes(),
+            state,
+            next_mapper,
         )
         .await?;
+        state.readiness.wait_for_mapper(next_mapper);
+        return Ok(false);
     }
 
-    state.readiness.collectors_assigned();
+    assign_collectors(endpoint, buf, local_addr, local_messages, state).await?;
+    state.readiness.complete();
     Ok(true)
 }

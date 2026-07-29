@@ -45,16 +45,22 @@ this address for both reducer-placement policies.
 
 ## Assignment Readiness
 
-The coordinator now assigns the Reducer first and waits for `ReducerReady`,
-then assigns every Mapper and waits for one `MapperReady` message from each
-assigned Mapper before assigning Collectors. Assignment identifiers and source
-addresses bind each readiness reply to its assignment.
+The coordinator assigns one submitted job at a time. Other submitted jobs wait
+in a queue, while jobs whose assignments have finished continue running. For
+the job being assigned, the coordinator assigns the Reducer and waits for
+`ReducerReady`. It then assigns one Mapper and waits for its `MapperReady`
+message before assigning the next. Collector assignments are sent after every
+Mapper is ready. The plan is discarded after these assignments have been sent.
 
 - [x] Add `MapperReady` and `ReducerReady`, each carrying its assignment
   identifier.
-- [x] Assign the Reducer and Mappers before the Collectors.
-- [x] Wait for `ReducerReady` and for one `MapperReady` from every assigned
-  Mapper before sending Collector assignments.
+- [x] Assign one job at a time while allowing assigned jobs to run
+  concurrently.
+- [x] Close and reuse each SRSPP connection used for assignment or readiness.
+- [x] Retain one plan while assigning a job and discard it after sending the
+  Collector assignments.
+- [x] Assign Mappers sequentially and wait for each `MapperReady` message
+  before assigning the next Mapper.
 - [x] Test assignments that arrive out of order on different routes.
 
 ## Collector Assignment Context

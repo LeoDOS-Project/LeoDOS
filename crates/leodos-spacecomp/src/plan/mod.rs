@@ -171,16 +171,11 @@ impl<const N: usize> Plan<N> {
 
         let assignment_connections =
             usize::from(point != coordinator) * (collectors + mappers + reducers);
-        let readiness_connections = if point == coordinator {
-            usize::from(self.reducer != coordinator)
-                + self
-                    .mappers
-                    .iter()
-                    .filter(|mapper| **mapper != coordinator)
-                    .count()
-        } else {
-            0
-        };
+        let readiness_connections = usize::from(
+            point == coordinator
+                && (self.reducer != coordinator
+                    || self.mappers.iter().any(|mapper| *mapper != coordinator)),
+        );
         let submission_connection = usize::from(point == coordinator);
         let incoming_connections =
             assignment_connections + incoming_data + readiness_connections + submission_connection;
@@ -598,6 +593,16 @@ mod tests {
                 coordinator,
                 PlanLimits {
                     incoming_connections: 2,
+                    ..generous
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            plan.validate_limits(
+                coordinator,
+                PlanLimits {
+                    incoming_connections: 1,
                     ..generous
                 }
             ),
