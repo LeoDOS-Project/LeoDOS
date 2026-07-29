@@ -237,25 +237,27 @@ impl SpaceComp for MyApp {
 }
 \end{lstlisting}
 
-\code{init} runs once before the node begins accepting jobs. The role methods
-take \code{\&self}, so several assigned roles can run concurrently without
-sharing mutable role state. The application value stores configuration shared
-by those roles. Mutable state used by one Collector, Mapper, or Reducer is
-created inside that method and remains with its asynchronous invocation while
-it runs.
+\code{impl Tx} is a channel for sending data, and \code{impl Rx} is a channel
+for receiving data. \code{init} runs once before the node begins accepting
+jobs. The role methods take \code{\&self}. In this example, \code{self} is the
+\code{MyApp} value, and \code{\&} means that the method receives an immutable
+reference to it. \code{MyApp} stores configuration shared by the roles. Because
+the role methods receive an immutable reference, several assigned roles can run
+concurrently without sharing mutable role state. Mutable state used by one
+Collector, Mapper, or Reducer is created inside that method and remains with
+its asynchronous invocation while it runs.
 
 In the Collect method, \code{CollectAssignment} provides the job AOI and an
 identifier for the Collector's data partition. The application acquires data
-for that AOI and sends it through the channel for transmitting output. In the
-Map method, it receives a channel carrying data from its assigned Collectors and
-a channel for transmitting mapped output. In the Reduce method, it receives a
-channel carrying Mapper output and a channel for transmitting the final result.
+for that AOI and sends it through \code{impl Tx}. The Map method receives data
+from the assigned Collectors through \code{impl Rx} and sends the mapped output
+through \code{impl Tx}. The Reduce method receives Mapper output through
+\code{impl Rx} and sends the final result through \code{impl Tx}.
 
 \subsection{Channels}
 
-In the Rust signatures, \code{impl Tx} is the channel used to transmit output
-from a role. \code{impl Rx} is the channel used by a Mapper or Reducer to receive
-input. For byte-oriented applications, the relevant channel methods are:
+The \code{Tx} and \code{Rx} traits define the operations provided by these
+channels. For byte-oriented applications, the relevant methods are:
 
 \begin{lstlisting}[style=rustblock]
 pub trait Tx {
