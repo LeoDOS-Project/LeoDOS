@@ -104,7 +104,7 @@ pub struct RouterDiag {
 
 /// Error from a directional link or from ISL parsing.
 #[derive(Debug, Clone, thiserror::Error)]
-pub enum RouterError<E, GE = E> {
+pub enum RouterError<E, GE = E, WE = E, GWE = GE> {
     /// Error on the north link.
     #[error("North link error: {0}")]
     North(E),
@@ -120,6 +120,21 @@ pub enum RouterError<E, GE = E> {
     /// Error on the ground link.
     #[error("Ground link error: {0}")]
     Ground(GE),
+    /// Error writing to the north link while forwarding.
+    #[error("North link write error: {0}")]
+    NorthWrite(WE),
+    /// Error writing to the south link while forwarding.
+    #[error("South link write error: {0}")]
+    SouthWrite(WE),
+    /// Error writing to the east link while forwarding.
+    #[error("East link write error: {0}")]
+    EastWrite(WE),
+    /// Error writing to the west link while forwarding.
+    #[error("West link write error: {0}")]
+    WestWrite(WE),
+    /// Error writing to the ground link while forwarding.
+    #[error("Ground link write error: {0}")]
+    GroundWrite(GWE),
     /// The caller's buffer is too small for the received packet.
     #[error("buffer too small: need {needed} bytes, got {provided}")]
     BufferTooSmall {
@@ -241,7 +256,7 @@ where
     C: Clock,
     P: BufferPool + 'pool,
 {
-    type Error = RouterError<N::ReadError, G::ReadError>;
+    type Error = RouterError<N::ReadError, G::ReadError, N::WriteError, G::WriteError>;
 
     async fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Self::Error> {
         loop {
@@ -285,11 +300,11 @@ where
                 };
             }
 
-            enum Event<RE, GRE> {
+            enum Event<RE, GRE, WE, GWE> {
                 IslRead(Result<usize, RE>, Direction),
                 GroundRead(Result<usize, GRE>),
-                IslWrite(Direction),
-                GroundWrite,
+                IslWrite(Result<(), WE>, Direction),
+                GroundWrite(Result<(), GWE>),
             }
 
             // Route a received packet: return if local,
@@ -385,11 +400,11 @@ where
                 // wait in the link's own buffer; this prevents
                 // write starvation under heavy load.
                 futures::select_biased! {
-                    _ = nw => Event::IslWrite(Direction::North),
-                    _ = sw => Event::IslWrite(Direction::South),
-                    _ = ew => Event::IslWrite(Direction::East),
-                    _ = ww => Event::IslWrite(Direction::West),
-                    _ = gw => Event::GroundWrite,
+                    r = nw => Event::IslWrite(r, Direction::North),
+                    r = sw => Event::IslWrite(r, Direction::South),
+                    r = ew => Event::IslWrite(r, Direction::East),
+                    r = ww => Event::IslWrite(r, Direction::West),
+                    r = gw => Event::GroundWrite(r),
                     r = nr => Event::IslRead(r, Direction::North),
                     r = sr => Event::IslRead(r, Direction::South),
                     r = er => Event::IslRead(r, Direction::East),
@@ -400,28 +415,40 @@ where
 
             {
                 let mut d = diag.get();
-                match event {
-                    Event::IslWrite(Direction::North) => d.isl_writes[0] = d.isl_writes[0].wrapping_add(1),
-                    Event::IslWrite(Direction::South) => d.isl_writes[1] = d.isl_writes[1].wrapping_add(1),
-                    Event::IslWrite(Direction::East) => d.isl_writes[2] = d.isl_writes[2].wrapping_add(1),
-                    Event::IslWrite(Direction::West) => d.isl_writes[3] = d.isl_writes[3].wrapping_add(1),
-                    Event::GroundWrite => d.ground_write = d.ground_write.wrapping_add(1),
+                match &event {
+                    Event::IslWrite(Ok(()), Direction::North) => d.isl_writes[0] = d.isl_writes[0].wrapping_add(1),
+                    Event::IslWrite(Ok(()), Direction::South) => d.isl_writes[1] = d.isl_writes[1].wrapping_add(1),
+                    Event::IslWrite(Ok(()), Direction::East) => d.isl_writes[2] = d.isl_writes[2].wrapping_add(1),
+                    Event::IslWrite(Ok(()), Direction::West) => d.isl_writes[3] = d.isl_writes[3].wrapping_add(1),
+                    Event::GroundWrite(Ok(())) => d.ground_write = d.ground_write.wrapping_add(1),
                     Event::IslRead(_, Direction::North) => d.isl_reads[0] = d.isl_reads[0].wrapping_add(1),
                     Event::IslRead(_, Direction::South) => d.isl_reads[1] = d.isl_reads[1].wrapping_add(1),
                     Event::IslRead(_, Direction::East) => d.isl_reads[2] = d.isl_reads[2].wrapping_add(1),
                     Event::IslRead(_, Direction::West) => d.isl_reads[3] = d.isl_reads[3].wrapping_add(1),
                     Event::GroundRead(_) => d.ground_read = d.ground_read.wrapping_add(1),
+                    Event::IslWrite(Err(_), _) | Event::GroundWrite(Err(_)) => {}
                 }
                 diag.set(d);
             }
             match event {
-                Event::IslWrite(dir) => match dir {
-                    Direction::North => north.out.pop(),
-                    Direction::South => south.out.pop(),
-                    Direction::East => east.out.pop(),
-                    Direction::West => west.out.pop(),
-                },
-                Event::GroundWrite => ground.out.pop(),
+                Event::IslWrite(result, dir) => {
+                    result.map_err(|error| match dir {
+                        Direction::North => RouterError::NorthWrite(error),
+                        Direction::South => RouterError::SouthWrite(error),
+                        Direction::East => RouterError::EastWrite(error),
+                        Direction::West => RouterError::WestWrite(error),
+                    })?;
+                    match dir {
+                        Direction::North => north.out.pop(),
+                        Direction::South => south.out.pop(),
+                        Direction::East => east.out.pop(),
+                        Direction::West => west.out.pop(),
+                    }
+                }
+                Event::GroundWrite(result) => {
+                    result.map_err(RouterError::GroundWrite)?;
+                    ground.out.pop()
+                }
                 Event::GroundRead(result) => {
                     let len = result.map_err(RouterError::Ground)?;
                     route_packet!(ground.buf, len, Ground, 0u8);
