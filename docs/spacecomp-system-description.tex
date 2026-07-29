@@ -713,13 +713,13 @@ same time.
 
 \subsection{Job Lifecycle}
 
-After planning, the coordinator prepares the receiving roles before the
-Collectors begin sending data. It first assigns the Reducer and waits for a
-\code{ReducerReady} message. It then assigns the Mappers and waits for one
-\code{MapperReady} message from every assigned Mapper before assigning the
-Collectors. These confirmations are necessary because assignment messages sent
-to different satellites may follow different routes and arrive in a different
-order.
+To assign a job, the coordinator first sends the Reducer its assignment and
+waits for a \code{ReducerReady} message. It then sends each Mapper its assignment
+and waits for a \code{MapperReady} message from every Mapper. Only after
+receiving these confirmations does the coordinator assign the Collectors, which
+then begin sending data. The confirmations are necessary because assignment
+messages sent to different satellites may follow different routes and arrive in
+a different order.
 
 \begin{figure}[H]
 \centering
