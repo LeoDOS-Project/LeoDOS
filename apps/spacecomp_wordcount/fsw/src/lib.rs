@@ -71,23 +71,24 @@ fn partition_text(partition_id: u8, partition_count: u8) -> &'static [u8] {
         return &[];
     }
 
-    fn boundary(partition: usize) -> usize {
+    fn boundary(partition: usize, partition_count: usize) -> usize {
         if partition == 0 {
             return 0;
         }
-        if partition == partition_count as usize {
+        if partition == partition_count {
             return SAMPLE_TEXT.len();
         }
 
-        let mut offset = partition * SAMPLE_TEXT.len() / partition_count as usize;
+        let mut offset = partition * SAMPLE_TEXT.len() / partition_count;
         while offset < SAMPLE_TEXT.len() && SAMPLE_TEXT[offset] != b' ' {
             offset += 1;
         }
         offset
     }
 
-    let start = boundary(partition_id as usize);
-    let end = boundary(partition_id as usize + 1);
+    let partition_count = partition_count as usize;
+    let start = boundary(partition_id as usize, partition_count);
+    let end = boundary(partition_id as usize + 1, partition_count);
     &SAMPLE_TEXT[start..end]
 }
 
