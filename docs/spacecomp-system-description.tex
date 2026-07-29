@@ -7,6 +7,7 @@
 \usepackage{amsmath}
 \usepackage{booktabs}
 \usepackage{colortbl}
+\usepackage{dashbox}
 \usepackage{float}
 \usepackage{hyperref}
 \usepackage{listings}
@@ -34,9 +35,31 @@
 \newcommand{\githubfile}[1]{\href{https://github.com/LeoDOS-Project/LeoDOS/blob/main/#1}{\pathcode{#1}}}
 \newcommand{\githubdir}[1]{\href{https://github.com/LeoDOS-Project/LeoDOS/tree/main/#1}{\pathcode{#1}}}
 \newcommand{\githubcommit}[1]{\href{https://github.com/LeoDOS-Project/LeoDOS/commit/#1}{\code{#1}}}
-\newcommand{\spacecompstack}[1]{\colorbox{layerblue}{\strut\scriptsize #1}}
-\newcommand{\ccsdsstack}[1]{\colorbox{layergreen}{\strut\scriptsize #1}}
-\newcommand{\missionstack}[1]{\colorbox{layergray}{\strut\scriptsize #1}}
+\newsavebox{\stackentrybox}
+\newcommand{\spacecompstack}[1]{%
+  \begingroup
+  \setlength{\fboxsep}{3pt}%
+  \setlength{\fboxrule}{0.45pt}%
+  \fcolorbox{black!65}{layerblue}{\strut\scriptsize #1}%
+  \endgroup
+}
+\newcommand{\ccsdsstack}[1]{%
+  \begingroup
+  \setlength{\fboxsep}{3pt}%
+  \sbox{\stackentrybox}{\colorbox{layergreen}{\strut\scriptsize #1}}%
+  \setlength{\fboxsep}{0pt}%
+  \setlength{\fboxrule}{0.45pt}%
+  \setlength{\dashlength}{3pt}%
+  \setlength{\dashdash}{1.5pt}%
+  \dbox{\usebox{\stackentrybox}}%
+  \endgroup
+}
+\newcommand{\missionstack}[1]{%
+  \begingroup
+  \setlength{\fboxsep}{3pt}%
+  \colorbox{layergray}{\strut\scriptsize #1}%
+  \endgroup
+}
 \newcommand{\rusttype}[1]{\texttt{\textcolor{codetype}{#1}}}
 \newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
 \newcolumntype{M}[1]{>{\raggedright\arraybackslash}p{#1}}
@@ -546,7 +569,8 @@ normal update mechanism.
 
 This section describes how a SpaceCoMP job becomes role assignments, how
 SpaceComp messages move between nodes, how messages are segmented into packets,
-how packets are carried over links, and how those links are protected.
+how packets are carried over links, and how those links are protected using
+standards from \emph{CCSDS (Consultative Committee for Space Data Systems)}.
 
 \begin{figure}[H]
 \centering
@@ -604,11 +628,12 @@ how packets are carried over links, and how those links are protected.
 \end{figure}
 
 Figure~\ref{fig:protocol-stack} shows how communication is divided into six
-layers. Blue boxes identify the parts defined by SpaceCoMP or LeoDOS. SpaceCoMP
-defines plan construction, job lifecycle, channels, and message format. SRSPP
-and ISL routing are custom protocols invented by LeoDOS. Green boxes identify
-protocols, formats, and coding mechanisms standardized by CCSDS. Gray boxes
-identify physical links supplied by the mission hardware.
+layers. Boxes with solid borders identify the parts defined by SpaceCoMP or
+LeoDOS. SpaceCoMP defines plan construction, job lifecycle, channels, and
+message format. SRSPP and ISL routing are custom protocols invented by LeoDOS.
+Boxes with dashed borders identify protocols, formats, and coding mechanisms
+standardized by CCSDS.
+Boxes without borders identify physical links supplied by the mission hardware.
 
 Each layer has the following responsibility:
 
@@ -649,8 +674,7 @@ satellites and ground stations relies on radio frequency links.
 \end{itemize}
 
 The protocols and formats shown in the four upper layers are defined in more
-detail later in this section. The coding and physical layers are included to
-show the complete stack.
+detail later in this section.
 
 \subsection{Plan Construction}
 
