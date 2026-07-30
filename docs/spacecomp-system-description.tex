@@ -1774,13 +1774,14 @@ cFS Rust wrapper & \githubfile{crates/leodos-libcfs/src/lib.rs} \\
 \clearpage
 \subsection{SpaceCoMP Protocol Implementation}
 
-Mission application code implements the \code{SpaceComp} trait. Its
-\code{collect}, \code{map}, and \code{reduce} methods provide the application
-logic invoked for each role. \code{SpaceCompNode} connects one
-\code{SpaceComp} implementation to the SpaceCoMP protocols on a satellite. The
-node receives \code{app\_fn}, a function that constructs the application after
-flight-software startup, and \code{SpaceCompConfig}, which contains the
-constellation geometry and communication parameters.
+The SpaceCoMP implementation connects mission application logic, job
+coordination, and communication on each satellite. Mission application code
+supplies its Collect, Map, and Reduce logic by implementing the
+\code{SpaceComp} trait. This application is connected to the SpaceCoMP
+protocols by \code{SpaceCompNode}. The node receives \code{app\_fn}, a function
+that constructs the application after flight-software startup, and
+\code{SpaceCompConfig}, which contains the constellation geometry and
+communication parameters.
 
 During startup, \code{SpaceCompNode} constructs the application and creates an
 \code{SrsppEndpoint} for communication with other satellites and ground
@@ -1802,66 +1803,72 @@ phase at a time, but role tasks from jobs that have already been assigned may
 continue concurrently. All role tasks borrow the same immutable application
 instance.
 
-The \code{Tx} and \code{Rx} traits connect these role tasks to SpaceCoMP
-channels. \code{AnySpaceCompTx} implements \code{Tx} and contains either a
-\code{LocalSpaceCompTx} or a \code{SpaceCompTx}. \code{LocalSpaceCompTx} writes
-to \code{InputChannels}, which stores queued input by job and receiving role.
-\code{SpaceCompTx} contains an SRSPP \code{EndpointSender} and adds the
-SpaceComp message type and job identifier before sending. \code{ChannelRx}
-implements \code{Rx} by reading the corresponding input from
+Role tasks exchange data through the \code{Tx} and \code{Rx} traits.
+\code{AnySpaceCompTx} implements \code{Tx} and contains either a
+\code{LocalSpaceCompTx} or a \code{SpaceCompTx}. Local delivery uses
+\code{LocalSpaceCompTx} to write to \code{InputChannels}, which stores queued
+input by job and receiving role. Remote delivery uses \code{SpaceCompTx},
+which contains an SRSPP \code{EndpointSender} and adds the SpaceComp message
+type and job identifier before sending. On the receiving side,
+\code{ChannelRx} implements \code{Rx} by reading the corresponding input from
 \code{InputChannels}, regardless of whether it arrived locally or through the
 \code{EndpointListener}.
 
 \subsection{SRSPP Protocol Implementation}
 
-\code{SrsppEndpoint} holds the SRSPP state associated with one satellite or
-ground station. It contains a fixed number of sender slots and receiver states,
-allowing several connections to send and receive through the same network
-layer. The endpoint provides three handle types for sending and receiving
-messages.
+The SRSPP implementation separates the interface used to send and receive
+messages from the driver that exchanges packets with the network layer. Both
+parts operate on connection state owned by \code{SrsppEndpoint}. The endpoint
+contains a fixed number of sender slots and receiver states, allowing several
+connections to share the same network layer.
+
+Application code accesses this state through three handle types.
 \code{EndpointSender} represents one outgoing connection to a target.
 \code{EndpointReceiver} receives messages from one known source.
 \code{EndpointListener} receives messages from any source.
 
-\code{SenderMachine} implements the sender-side protocol state for one
-connection, including its sliding window and sequence count. Calling
-\code{EndpointSender::send} divides a message into segments and supplies each
-segment to this state machine. The machine retains unacknowledged data and
-produces \code{SenderActions} for packets that must be sent. Each sender slot
-stores one \code{SenderMachine}, its pending actions, and its retransmission
-timers. The receive side is generic over the \code{ReceiverBackend} trait. The
-default \code{ReceiverMachine} is an alias for \code{PackedReceiver}, the
-packed reassembler described in Section~\ref{sec:srspp-reassembly}. Another
-implementation of \code{ReceiverBackend} selects a different reassembler.
+Each outgoing connection uses a \code{SenderMachine} to maintain its sliding
+window and sequence count. Calling \code{EndpointSender::send} divides a
+message into segments and supplies each segment to this state machine. The
+machine retains unacknowledged data and produces \code{SenderActions} for
+packets that must be sent. Each sender slot stores one \code{SenderMachine},
+its pending actions, and its retransmission timers. The receive side is generic
+over the \code{ReceiverBackend} trait. The default \code{ReceiverMachine} is
+an alias for \code{PackedReceiver}, the packed reassembler described in
+Section~\ref{sec:srspp-reassembly}. Another implementation of
+\code{ReceiverBackend} selects a different reassembler.
 
-\code{SrsppEndpoint::run} implements the SRSPP driver.
-\code{SpaceCompNode} passes its \code{PointToPoint} value to \code{run}. The
-driver reads through \code{NetworkRead}, passes each packet to the appropriate
-sender or receiver state, writes packets and acknowledgments through
-\code{NetworkWrite}, and processes timer expirations. The endpoint handles and
-driver share protocol state through \code{SyncRefCell}, which prevents
-overlapping mutable access.
+Network communication is performed by the SRSPP driver, implemented by
+\code{SrsppEndpoint::run}. \code{SpaceCompNode} passes its
+\code{PointToPoint} value to \code{run}. The driver reads through
+\code{NetworkRead}, passes each packet to the appropriate sender or receiver
+state, writes packets and acknowledgments through \code{NetworkWrite}, and
+processes timer expirations. The endpoint handles and driver share protocol
+state through \code{SyncRefCell}, which prevents overlapping mutable access.
 
 \subsection{Routing Protocol Implementation}
 
-\code{Router} implements the \code{NetworkWrite} and \code{NetworkRead} traits.
-These traits allow SRSPP and other transport protocols to exchange packets
-without depending on a particular routing implementation. \code{Router}
-contains one data link for each neighbouring satellite and one ground link.
-Each link implements the \code{Datalink} trait and is stored in a \code{Port}
-together with the buffers and outgoing queue used for forwarding.
+Packet forwarding is implemented independently of next-hop selection and cFS
+integration. \code{Router} contains the forwarding state and exposes it through
+the \code{NetworkWrite} and \code{NetworkRead} traits. These traits allow SRSPP
+and other transport protocols to exchange packets without depending on a
+particular routing implementation. The router contains one data link for each
+neighbouring satellite and one ground link. Each link implements the
+\code{Datalink} trait and is stored in a \code{Port} together with the buffers
+and outgoing queue used for forwarding.
 
-The \code{RoutingAlgorithm} trait separates next-hop selection from packet
-forwarding. Its \code{route} method receives the current satellite, destination
-address, and time and returns a \code{Hop}. This value identifies local
-delivery, one of the four neighbouring satellites, the ground link, or an
-unreachable destination. \code{Router} uses the returned value to select the
-corresponding \code{Port}. The default \code{DistanceMinimizing} implementation
-uses the constellation geometry and ground-station positions. Missions may
-supply another implementation of \code{RoutingAlgorithm}.
+Next-hop selection is delegated to the \code{RoutingAlgorithm} trait. Its
+\code{route} method receives the current satellite, destination address, and
+time and returns a \code{Hop}. This value identifies local delivery, one of the
+four neighbouring satellites, the ground link, or an unreachable destination.
+\code{Router} uses the returned value to select the corresponding \code{Port}.
+The default \code{DistanceMinimizing} implementation uses the constellation
+geometry and ground-station positions. Missions may supply another
+implementation of \code{RoutingAlgorithm}.
 
-The \code{NetworkWrite} implementation writes submitted packets to the selected
-data link. The \code{NetworkRead} implementation receives packets from all five
+Packets enter \code{Router} through either \code{NetworkWrite} or
+\code{NetworkRead}. Packets submitted through \code{NetworkWrite} are written
+to the selected data link. \code{NetworkRead} receives packets from all five
 data links. A packet addressed to the local satellite is returned to the
 caller, while a packet addressed elsewhere is placed in the outgoing queue of
 the selected \code{Port} until its data link accepts it.
