@@ -1560,9 +1560,13 @@ apps expose configuration.
 
 \subsection{Protocol Implementation}
 
-LeoDOS separates a protocol's behavior from the code that reads and writes
-data. A protocol state machine stores the information required by the protocol
-and processes events. An event reports something that has happened, such as a
+LeoDOS implements the protocols described in
+Section~\ref{sec:protocols} using a specific set of patterns. These patterns
+separate protocol behavior from the code that reads and writes data, and
+provide a consistent interface to the layer above.
+
+A protocol state machine stores the information required by the protocol and
+processes events. An event reports something that has happened, such as a
 request to send data, the arrival of data, or a timer expiring. Processing an
 event changes the stored state and produces actions, such as transmitting data
 or starting a timer. The state machine performs no input or output itself.
