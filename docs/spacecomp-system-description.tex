@@ -1565,19 +1565,25 @@ Section~\ref{sec:protocols} using a specific set of patterns. These patterns
 separate protocol behavior from the code that reads and writes data, and
 provide a consistent interface to the layer above.
 
-A protocol state machine stores the information required by the protocol and
-processes events. An event reports something that has happened, such as a
+Generally, each protocol is divided into the following components:
+
+\begin{itemize}
+\item \textbf{State machine.} Stores the information required by the protocol
+and processes events. An event reports something that has happened, such as a
 request to send data, the arrival of data, or a timer expiring. Processing an
 event changes the stored state and produces actions, such as transmitting data
 or starting a timer. The state machine performs no input or output itself.
+\item \textbf{Driver.} Waits for events and passes them to the state machine. It
+then performs the actions produced by the state machine through the layer below.
+\item \textbf{Handle.} Provides the interface used by the layer above. Code in
+that layer uses the handle to send or receive data without controlling the
+driver.
+\end{itemize}
 
-A driver waits for events and passes them to the state machine. It then performs
-the actions produced by the state machine through the layer below. A handle
-provides the interface used by the layer above. Code in that layer uses the
-handle to send or receive data without controlling the driver. This separation
-keeps protocol behavior independent of cFS, sockets, or a particular
-communication link, and allows the behavior to be tested by supplying events
-and inspecting the resulting actions without those systems.
+Separating these components keeps protocol behavior independent of cFS,
+sockets, or a particular communication link. It also allows the behavior to be
+tested by supplying events and inspecting the resulting actions without those
+systems.
 
 SRSPP uses separate state machines for sending and receiving.
 \code{SrsppEndpoint} drives these state machines. It sends and receives packets
