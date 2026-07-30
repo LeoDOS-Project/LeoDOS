@@ -1774,11 +1774,8 @@ cFS Rust wrapper & \githubfile{crates/leodos-libcfs/src/lib.rs} \\
 \clearpage
 \subsection{SpaceCoMP Protocol Implementation}
 
-LeoDOS implements SpaceCoMP using \code{SpaceCompNode} to coordinate jobs and
-connect mission application code to the communication protocols. Application
-logic is provided through the \code{SpaceComp} trait. Communication with other
-satellites and ground stations uses an \code{SrsppEndpoint}, while
-\code{InputChannels} stores data sent between roles on the same satellite.
+LeoDOS implements SpaceCoMP in \githubdir{crates/leodos-spacecomp/} using the
+\code{SpaceCompNode} struct and the \code{SpaceComp} trait.
 
 Mission application code defines the Collect, Map, and Reduce methods required
 by \code{SpaceComp}. The node receives \code{app\_fn}, which constructs an
@@ -1819,11 +1816,13 @@ type and job identifier before sending. On the receiving side,
 
 \subsection{SRSPP Protocol Implementation}
 
-LeoDOS implements SRSPP by separating the interface used to send and receive
-messages from the driver that exchanges packets with the network layer. Both
-parts operate on connection state owned by \code{SrsppEndpoint}. The endpoint
-contains a fixed number of sender slots and receiver states, allowing several
-connections to share the same network layer.
+LeoDOS implements SRSPP in
+\githubdir{crates/leodos-protocols/src/transport/srspp/} using the
+\code{SrsppEndpoint} and \code{SenderMachine} structs and the
+\code{ReceiverBackend} trait. Connection state for one satellite or ground
+station is stored in \code{SrsppEndpoint}. It contains a fixed number of sender
+slots and receiver states, allowing several connections to share the same
+network layer.
 
 Application code accesses this state through three handle types.
 \code{EndpointSender} represents one outgoing connection to a target.
@@ -1851,14 +1850,16 @@ state through \code{SyncRefCell}, which prevents overlapping mutable access.
 
 \subsection{Routing Protocol Implementation}
 
-LeoDOS implements ISL routing by separating packet forwarding from next-hop
-selection and cFS integration. \code{Router} contains the forwarding state and
-exposes it through the \code{NetworkWrite} and \code{NetworkRead} traits. These
-traits allow SRSPP and other transport protocols to exchange packets without
-depending on a particular routing implementation. The router contains one data
-link for each neighbouring satellite and one ground link. Each link implements
-the \code{Datalink} trait and is stored in a \code{Port} together with the
-buffers and outgoing queue used for forwarding.
+LeoDOS implements ISL routing in
+\githubdir{crates/leodos-protocols/src/network/isl/routing/} using the
+\code{Router} struct and the \code{RoutingAlgorithm} trait. Packet forwarding
+state is stored in \code{Router} and exposed through the \code{NetworkWrite}
+and \code{NetworkRead} traits. These traits allow SRSPP and other transport
+protocols to exchange packets without depending on a particular routing
+implementation. The router contains one data link for each neighbouring
+satellite and one ground link. Each link implements the \code{Datalink} trait
+and is stored in a \code{Port} together with the buffers and outgoing queue
+used for forwarding.
 
 Next-hop selection is delegated to the \code{RoutingAlgorithm} trait. Its
 \code{route} method receives the current satellite, destination address, and
