@@ -593,35 +593,35 @@ standards from \emph{CCSDS (Consultative Committee for Space Data Systems)}.
   }
 ]
 \node[layer] (application) {
-  \textbf{Application}\\
+  \textbf{Application}\\[2mm]
   \spacecompstack{Plan Construction}\quad
   \spacecompstack{Job Lifecycle}\quad
   \spacecompstack{SpaceCoMP Channels}\quad
   \spacecompstack{SpaceComp Messages}
 };
 \node[layer, below=0pt of application] (transport) {
-  \textbf{Transport}\\\spacecompstack{SRSPP}
+  \textbf{Transport}\\[2mm]\spacecompstack{SRSPP}
 };
 \node[layer, below=0pt of transport] (network) {
-  \textbf{Network}\\
+  \textbf{Network}\\[2mm]
   \spacecompstack{ISL Routing}
 };
 \node[layer, below=0pt of network] (datalink) {
-  \textbf{Data Link}\\
+  \textbf{Data Link}\\[2mm]
   \ccsdsstack{Space Packets}\quad
   \ccsdsstack{Transfer Frames}\quad
   \ccsdsstack{Space Data Link Security}\quad
   \ccsdsstack{Security Key Management}
 };
 \node[layer, below=0pt of datalink] (coding) {
-  \textbf{Coding}\\
+  \textbf{Coding}\\[2mm]
   \ccsdsstack{Randomization}\quad
   \ccsdsstack{Forward Error Correction}\\[1mm]
   \ccsdsstack{Command Link Transmission Units}\quad
   \ccsdsstack{Channel Access Data Units}
 };
 \node[layer, below=0pt of coding] (physical) {
-  \textbf{Physical}\\
+  \textbf{Physical}\\[2mm]
   \missionstack{Optical Inter-Satellite Links}\quad
   \missionstack{Radio-Frequency Ground Links}
 };
