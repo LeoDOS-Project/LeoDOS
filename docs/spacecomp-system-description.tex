@@ -1558,52 +1558,6 @@ app lifecycle, memory pools, and reload operations; Software Bus for
 local message exchange; Event Services for logging; and Table Services where
 apps expose configuration.
 
-\subsection{Protocol Implementation}
-
-LeoDOS implements the protocols described in
-Section~\ref{sec:protocols} using a specific set of patterns. These patterns
-separate protocol behavior from the code that reads and writes data, and
-provide a consistent interface to the layer above.
-
-Generally, each protocol is divided into the following components:
-
-\begin{itemize}
-\item \textbf{State machine.} Stores the information required by the protocol
-and processes events. An event reports something that has happened, such as a
-request to send data, the arrival of data, or a timer expiring. Processing an
-event changes the stored state and produces actions, such as transmitting data
-or starting a timer. The state machine performs no input or output itself.
-\item \textbf{Driver.} Waits for events and passes them to the state machine. It
-then performs the actions produced by the state machine through the layer below.
-\item \textbf{Handle.} Provides the interface used by the layer above. Code in
-that layer uses the handle to send or receive data without controlling the
-driver.
-\end{itemize}
-
-Separating these components keeps protocol behavior independent of cFS,
-sockets, or a particular communication link. It also allows the behavior to be
-tested by supplying events and inspecting the resulting actions without those
-systems.
-
-SRSPP uses separate state machines for sending and receiving.
-\code{SrsppEndpoint} drives these state machines. It sends and receives packets
-through the network layer, directs received packets to the correct connection,
-and manages acknowledgment and retransmission timers.
-\code{EndpointSender}, \code{EndpointReceiver}, and \code{EndpointListener} are
-handles for opening an outgoing connection or receiving data from one or more
-senders. These parts are implemented in
-\githubdir{crates/leodos-protocols/src/transport/srspp/}.
-
-ISL routing follows the same principle, but does not use separate driver and
-handle types. A \code{RoutingAlgorithm} selects the next hop from the current
-satellite, destination address, and current time. \code{Router} owns the links
-and their queues. It returns packets addressed to the local satellite through
-\code{NetworkRead}; packets addressed elsewhere wait in the queue for the
-selected link. \code{NetworkWrite} allows SRSPP to submit a packet for routing.
-The same \code{Router} value therefore drives the links and provides the
-handle used by SRSPP. Routing is implemented in
-\githubdir{crates/leodos-protocols/src/network/isl/routing/}.
-
 \Needspace{8\baselineskip}
 \subsection{Rust}
 LeoDOS flight software and SpaceCoMP application code are written in Rust with
@@ -1815,6 +1769,295 @@ cFS Rust wrapper & \githubfile{crates/leodos-libcfs/src/lib.rs} \\
 \bottomrule
 \end{longtable}
 \endgroup
+
+\clearpage
+\subsection{SpaceCoMP}
+
+Each satellite runs one \code{SpaceCompNode}, which creates one instance of the
+mission application, such as \code{MyApp}, that implements \code{SpaceComp}.
+Inside the node, a dispatcher receives SpaceComp messages. Job and readiness
+messages are handled by the coordinator, data is placed in an input channel,
+and assignments start the corresponding method. Assigned methods run as role
+tasks: asynchronous invocations of Collect, Map, or Reduce. Input channels hold
+data until the corresponding Mapper or Reducer receives it.
+Figure~\ref{fig:spacecomp-implementation} shows these components and how they
+interact.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  component/.style={
+    draw=black!45,
+    fill=layerblue,
+    minimum width=28mm,
+    minimum height=10mm,
+    align=center,
+    font=\scriptsize
+  },
+  channel/.style={
+    draw=black!45,
+    fill=layergreen,
+    minimum width=62mm,
+    minimum height=12mm,
+    align=center,
+    font=\scriptsize
+  },
+  external/.style={
+    draw=black!45,
+    fill=layergray,
+    minimum width=30mm,
+    minimum height=10mm,
+    align=center,
+    font=\scriptsize
+  },
+  flow/.style={-{Stealth[length=2mm]}, thick, draw=black!65},
+  both/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]}, thick, draw=black!65},
+  label/.style={font=\tiny, fill=white, inner sep=1pt}
+]
+\node[component] (dispatch) {Message\\dispatcher};
+\node[component, above=11mm of dispatch] (coordinator) {Coordinator\\and planner};
+\node[component, right=20mm of dispatch] (tasks) {Role tasks};
+\node[external, right=14mm of tasks] (app) {Mission application\\Collect, Map, Reduce};
+\node[channel, below=14mm of tasks, xshift=-24mm] (channels) {
+  SpaceCoMP channels and message delivery\\
+  Input channels, local delivery, and SRSPP handles
+};
+\node[external, below=11mm of channels] (network) {
+  Ground, remote nodes, and local roles
+};
+
+\draw[both] (dispatch) -- node[label, right] {jobs and readiness} (coordinator);
+\draw[flow] (dispatch) -- node[label, above] {assignments} (tasks);
+\draw[both] (tasks) -- node[label, above] {method call} (app);
+\draw[both] (dispatch.south) -- node[label, left] {messages} (channels.north west);
+\draw[both] (tasks.south) -- node[label, right] {\code{Tx} and \code{Rx}} (channels.north east);
+\draw[both] (channels) -- node[label, right] {data and control} (network);
+\end{tikzpicture}
+\caption{SpaceCoMP implementation components.}
+\label{fig:spacecomp-implementation}
+\end{figure}
+
+\code{SpaceCompNode::run} creates the SRSPP endpoint and the mission
+application after cFS startup. The SpaceCoMP dispatcher and SRSPP driver then
+run concurrently. The dispatcher waits for a message from the SRSPP listener,
+a message delivered locally, or the completion of a role task.
+
+A \code{SubmitJob} message enters a bounded job queue. When no other job is
+being assigned, the coordinator constructs a plan. Reducer and Mapper
+assignments are sent sequentially, with readiness confirmed before Collector
+assignments are sent. The coordinator then discards the plan and begins
+assigning the next queued job.
+
+An assignment adds the corresponding role task to a bounded task pool, which
+limits how many role tasks can run at the same time. The tasks share an
+immutable reference to the mission application. Mapper and Reducer assignments
+also open an input channel for the job before their tasks start.
+
+\code{Tx} and \code{Rx} hide how data reaches the next role. When both roles
+are on the same satellite, \code{Tx} writes directly to the receiving input
+channel. For a role on another satellite, \code{Tx} constructs SpaceComp
+messages and sends them through an SRSPP handle. The dispatcher places received
+Collect and Map data into the same input channels used for local delivery.
+When a sender finishes, the channel records its completion. If application code
+returns an error, the channel propagates a \code{RoleFailure}.
+
+\clearpage
+\subsection{SRSPP}
+
+SRSPP uses sender and receiver state machines for protocol behavior and a
+driver for asynchronous communication. The layer above sends and receives
+messages through handles. Shared state forms the channel between these handles
+and the driver. \code{SrsppEndpoint} owns this state, creates the handles, and
+runs the driver. Figure~\ref{fig:srspp-implementation} shows these components
+and how they interact.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  component/.style={
+    draw=black!45,
+    fill=layerblue,
+    minimum width=48mm,
+    minimum height=10mm,
+    align=center,
+    font=\scriptsize
+  },
+  state/.style={
+    draw=black!45,
+    fill=layergreen,
+    minimum width=78mm,
+    minimum height=20mm,
+    align=center,
+    font=\scriptsize
+  },
+  external/.style={
+    draw=black!45,
+    fill=layergray,
+    minimum width=48mm,
+    minimum height=10mm,
+    align=center,
+    font=\scriptsize
+  },
+  both/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]}, thick, draw=black!65},
+  label/.style={font=\tiny, fill=white, inner sep=1pt}
+]
+\node[component] (handles) {
+  Handles\\
+  \code{EndpointSender}, \code{EndpointReceiver}, \code{EndpointListener}
+};
+\node[state, below=11mm of handles] (state) {
+  Handle--driver channel: shared state through \code{SyncRefCell}\\[1mm]
+  Sender state: state machine, pending actions, and timers\\
+  Receiver state: state machines, reassembly, and completed messages
+};
+\node[component, below=11mm of state] (driver) {
+  Driver\\\code{SrsppEndpoint::run}
+};
+\node[external, below=11mm of driver] (network) {
+  Network layer\\\code{NetworkRead} and \code{NetworkWrite}
+};
+
+\draw[both] (handles) -- node[label, right] {send and receive} (state);
+\draw[both] (state) -- node[label, right] {events and actions} (driver);
+\draw[both] (driver) -- node[label, right] {Space Packets} (network);
+\end{tikzpicture}
+\caption{SRSPP implementation components.}
+\label{fig:srspp-implementation}
+\end{figure}
+
+Sender and receiver state machines implement the protocol rules without
+performing input or output. An event reports a send request, a received packet,
+or an expired timer. Processing the event changes the state and produces an
+action, such as transmitting a packet or stopping a timer.
+
+\code{SyncRefCell} implements the channel between the handles and driver in
+cFS. It restricts access to synchronous closures, so a borrow ends before
+asynchronous code waits for another event. The state machines define how
+protocol state changes; \code{SyncRefCell} only controls how the handles and
+driver access that state. For each outgoing connection, the shared state
+contains its state machine, pending actions, and retransmission timers. For
+incoming connections, it contains one receiver state machine per connection,
+together with reassembly storage and completed messages.
+
+\code{EndpointSender::send} passes message segments to the sender state machine.
+The state machine retains each segment in its sender window and adds a
+transmission action. The driver removes these actions, constructs the
+corresponding Space Packets, writes them through \code{NetworkWrite}, and
+starts their retransmission timers. Acknowledgments received by the driver are
+passed back to the sender state machine, which releases acknowledged window
+slots.
+
+For incoming data, the driver reads a Space Packet through \code{NetworkRead}
+and identifies its connection from the source address and connection ID. Data
+and End-of-stream packets are passed to the receiver state machine for that
+connection, while acknowledgment packets are passed to the corresponding
+sender state machine. \code{EndpointReceiver} and \code{EndpointListener}
+consume completed messages and End-of-stream events from the shared receiver
+state.
+
+\clearpage
+\subsection{Routing}
+
+Routing is divided between a routing algorithm, a router, and a cFS app. A
+\code{RoutingAlgorithm} receives the current satellite, destination address,
+and current time and returns one next hop. \code{Router} owns the algorithm,
+five communication links, and the queues used while packets wait to be
+forwarded. The router cFS app connects \code{Router} to other apps on the
+satellite. Figure~\ref{fig:routing-implementation} shows these components and
+how they interact.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  component/.style={
+    draw=black!45,
+    fill=layerblue,
+    minimum width=34mm,
+    minimum height=10mm,
+    align=center,
+    font=\scriptsize
+  },
+  decision/.style={
+    draw=black!45,
+    fill=layergreen,
+    minimum width=34mm,
+    minimum height=10mm,
+    align=center,
+    font=\scriptsize
+  },
+  external/.style={
+    draw=black!45,
+    fill=layergray,
+    minimum width=34mm,
+    minimum height=10mm,
+    align=center,
+    font=\scriptsize
+  },
+  port/.style={
+    draw=black!45,
+    fill=layeryellow,
+    minimum width=17mm,
+    minimum height=9mm,
+    align=center,
+    font=\tiny
+  },
+  flow/.style={-{Stealth[length=2mm]}, thick, draw=black!65},
+  both/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]}, thick, draw=black!65},
+  label/.style={font=\tiny, fill=white, inner sep=1pt}
+]
+\node[external] (apps) {Local cFS apps};
+\node[component, right=14mm of apps] (routerapp) {
+  Router cFS app\\Software Bus bridge
+};
+\node[component, right=14mm of routerapp] (router) {
+  \code{Router}\\
+  \code{NetworkRead} and \code{NetworkWrite}
+};
+\node[decision, above=11mm of router] (algorithm) {
+  \code{RoutingAlgorithm}\\next-hop decision
+};
+
+\node[port, below=16mm of router, xshift=-54mm] (north) {North\\link and queue};
+\node[port, right=2mm of north] (south) {South\\link and queue};
+\node[port, right=2mm of south] (east) {East\\link and queue};
+\node[port, right=2mm of east] (west) {West\\link and queue};
+\node[port, right=2mm of west] (ground) {Ground\\link and queue};
+
+\draw[both] (apps) -- node[label, above] {Software Bus} (routerapp);
+\draw[both] (routerapp) -- node[label, above] {packets} (router);
+\draw[both] (router) -- node[label, right] {destination and next hop} (algorithm);
+\draw[both] (router.south) -- ++(0,-6mm) -| (north.north);
+\draw[both] (router.south) -- ++(0,-6mm) -| (south.north);
+\draw[both] (router.south) -- ++(0,-6mm) -| (east.north);
+\draw[both] (router.south) -- ++(0,-6mm) -| (west.north);
+\draw[both] (router.south) -- ++(0,-6mm) -| (ground.north);
+\end{tikzpicture}
+\caption{Routing implementation components.}
+\label{fig:routing-implementation}
+\end{figure}
+
+\code{Router} implements \code{NetworkWrite} for packets submitted locally.
+It reads the destination address, asks the configured
+\code{RoutingAlgorithm} for the next hop, and sends the packet through the
+selected link. The default \code{DistanceMinimizing} algorithm uses the
+constellation geometry and ground-station positions. A mission can provide
+another implementation of \code{RoutingAlgorithm}.
+
+\code{NetworkRead} runs the forwarding loop for all five links. It waits for
+incoming packets and for outgoing links to become ready. When a packet arrives,
+the same routing decision determines whether it has reached the local satellite
+or must be forwarded. A local packet is returned through \code{NetworkRead}. A
+packet for another destination is stored in the queue for its next link until
+that link can send it. Each port contains its data link, an input buffer, an
+outgoing queue, and a buffer used while a queued packet is being written.
+
+The router cFS app bridges between \code{Router} and the Software Bus. It
+submits packets produced by local apps through \code{NetworkWrite} and
+publishes packets returned by \code{NetworkRead} to the local app identified by
+the packet APID. Local simulation uses
+\githubdir{apps/router_udp/}, where each router port is a UDP data link. A
+deployed router app can use data links that include transfer framing, link
+security, and coding without changing \code{Router} or its routing algorithm.
 
 \subsection{Build}
 
