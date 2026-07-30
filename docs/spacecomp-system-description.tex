@@ -1774,12 +1774,15 @@ cFS Rust wrapper & \githubfile{crates/leodos-libcfs/src/lib.rs} \\
 \clearpage
 \subsection{SpaceCoMP Protocol Implementation}
 
-LeoDOS implements SpaceCoMP by connecting mission application logic, job
-coordination, and communication on each satellite. Mission application code
-supplies its Collect, Map, and Reduce logic by implementing the
-\code{SpaceComp} trait. This application is connected to the SpaceCoMP
-protocols by \code{SpaceCompNode}. The node receives \code{app\_fn}, a function
-that constructs the application after flight-software startup, and
+LeoDOS implements SpaceCoMP using \code{SpaceCompNode} to coordinate jobs and
+connect mission application code to the communication protocols. Application
+logic is provided through the \code{SpaceComp} trait. Communication with other
+satellites and ground stations uses an \code{SrsppEndpoint}, while
+\code{InputChannels} stores data sent between roles on the same satellite.
+
+Mission application code defines the Collect, Map, and Reduce methods required
+by \code{SpaceComp}. The node receives \code{app\_fn}, which constructs an
+application instance after flight-software startup, and
 \code{SpaceCompConfig}, which contains the constellation geometry and
 communication parameters.
 
