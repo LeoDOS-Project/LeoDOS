@@ -1558,6 +1558,42 @@ app lifecycle, memory pools, and reload operations; Software Bus for
 local message exchange; Event Services for logging; and Table Services where
 apps expose configuration.
 
+\subsection{Protocol Implementation}
+
+LeoDOS separates a protocol's behavior from the code that reads and writes
+data. A protocol state machine stores the information required by the protocol
+and processes events. An event reports something that has happened, such as a
+request to send data, the arrival of data, or a timer expiring. Processing an
+event changes the stored state and produces actions, such as transmitting data
+or starting a timer. The state machine performs no input or output itself.
+
+A driver waits for events and passes them to the state machine. It then performs
+the actions produced by the state machine through the layer below. A handle
+provides the interface used by the layer above. Code in that layer uses the
+handle to send or receive data without controlling the driver. This separation
+keeps protocol behavior independent of cFS, sockets, or a particular
+communication link, and allows the behavior to be tested by supplying events
+and inspecting the resulting actions without those systems.
+
+SRSPP uses separate state machines for sending and receiving.
+\code{SrsppEndpoint} drives these state machines. It sends and receives packets
+through the network layer, directs received packets to the correct connection,
+and manages acknowledgment and retransmission timers.
+\code{EndpointSender}, \code{EndpointReceiver}, and \code{EndpointListener} are
+handles for opening an outgoing connection or receiving data from one or more
+senders. These parts are implemented in
+\githubdir{crates/leodos-protocols/src/transport/srspp/}.
+
+ISL routing follows the same principle, but does not use separate driver and
+handle types. A \code{RoutingAlgorithm} selects the next hop from the current
+satellite, destination address, and current time. \code{Router} owns the links
+and their queues. It returns packets addressed to the local satellite through
+\code{NetworkRead}; packets addressed elsewhere wait in the queue for the
+selected link. \code{NetworkWrite} allows SRSPP to submit a packet for routing.
+The same \code{Router} value therefore drives the links and provides the
+handle used by SRSPP. Routing is implemented in
+\githubdir{crates/leodos-protocols/src/network/isl/routing/}.
+
 \Needspace{8\baselineskip}
 \subsection{Rust}
 LeoDOS flight software and SpaceCoMP application code are written in Rust with
@@ -1758,11 +1794,12 @@ SpaceComp message format & \githubfile{crates/leodos-spacecomp/src/packet.rs} \\
 Space Packet Protocol & \githubdir{crates/leodos-protocols/src/datalink/spp/} \\
 Satellite and ground addresses & \githubfile{crates/leodos-protocols/src/network/isl/address.rs} \\
 ISL torus topology & \githubfile{crates/leodos-protocols/src/network/isl/torus.rs} \\
-Routing algorithm & \githubdir{crates/leodos-protocols/src/network/isl/routing/} \\
+Router and routing algorithms & \githubdir{crates/leodos-protocols/src/network/isl/routing/} \\
 UDP router cFS app & \githubdir{apps/router_udp/} \\
 WordCount SpaceCoMP app & \githubdir{apps/spacecomp_wordcount/} \\
 Ground WordCount client & \githubdir{tools/leodos-ground/} \\
-SRSPP transport & \githubdir{crates/leodos-protocols/src/transport/srspp/} \\
+SRSPP state machines & \githubdir{crates/leodos-protocols/src/transport/srspp/machine/} \\
+SRSPP endpoint and handles & \githubfile{crates/leodos-protocols/src/transport/srspp/api/cfs/endpoint.rs} \\
 SDLS link security & \githubdir{crates/leodos-protocols/src/datalink/security/} \\
 cFS Rust wrapper & \githubfile{crates/leodos-libcfs/src/lib.rs} \\
 \bottomrule
