@@ -1955,12 +1955,12 @@ and End-of-stream events stored by the receiver state machines.
 \clearpage
 \subsection{Routing Protocol Implementation}
 
-Implementing routing involves two separate concerns: selecting the next hop and
-moving a packet through the selected link. \code{RoutingAlgorithm} implements
-the first concern, while \code{Router} implements the second. A cFS adapter
-connects the generic router to the Software Bus.
-Figure~\ref{fig:routing-implementation} shows these components and how they
-interact.
+The routing implementation separates next-hop selection from packet forwarding.
+\code{RoutingAlgorithm} selects the next hop for a destination. \code{Router}
+owns five data links and the buffers used to forward packets through them. The
+router cFS app connects the \code{NetworkWrite} and \code{NetworkRead}
+interfaces of \code{Router} to local apps through the Software Bus.
+Figure~\ref{fig:routing-implementation} shows these relationships.
 
 \begin{figure}[H]
 \centering
@@ -2001,24 +2001,26 @@ interact.
   both/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]}, thick, draw=black!65},
   label/.style={font=\tiny, fill=white, inner sep=1pt}
 ]
-\node[external] (apps) {Software Bus};
-\node[component, right=14mm of apps] (routerapp) {cFS adapter};
-\node[component, right=14mm of routerapp] (router) {
+\node[external] (apps) {Local cFS apps};
+\node[external, right=8mm of apps] (sb) {Software Bus};
+\node[component, right=8mm of sb] (routerapp) {Router cFS app};
+\node[component, right=8mm of routerapp] (router) {
   \code{Router}
 };
 \node[decision, above=11mm of router] (algorithm) {
   \code{RoutingAlgorithm}
 };
 
-\node[port, below=16mm of router, xshift=-54mm] (north) {North};
-\node[port, right=2mm of north] (south) {South};
-\node[port, right=2mm of south] (east) {East};
-\node[port, right=2mm of east] (west) {West};
-\node[port, right=2mm of west] (ground) {Ground};
+\node[port, below=16mm of router, xshift=-54mm] (north) {North link};
+\node[port, right=2mm of north] (south) {South link};
+\node[port, right=2mm of south] (east) {East link};
+\node[port, right=2mm of east] (west) {West link};
+\node[port, right=2mm of west] (ground) {Ground link};
 
-\draw[both] (apps) -- node[label, above] {messages} (routerapp);
-\draw[both] (routerapp) -- node[label, above] {packets} (router);
-\draw[both] (router) -- node[label, right] {destination and next hop} (algorithm);
+\draw[both] (apps) -- (sb);
+\draw[both] (sb) -- (routerapp);
+\draw[both] (routerapp) -- (router);
+\draw[both] (router) -- node[label, right] {next-hop selection} (algorithm);
 \draw[both] (router.south) -- ++(0,-6mm) -| (north.north);
 \draw[both] (router.south) -- ++(0,-6mm) -| (south.north);
 \draw[both] (router.south) -- ++(0,-6mm) -| (east.north);
