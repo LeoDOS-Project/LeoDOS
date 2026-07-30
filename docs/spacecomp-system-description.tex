@@ -1774,7 +1774,7 @@ cFS Rust wrapper & \githubfile{crates/leodos-libcfs/src/lib.rs} \\
 \clearpage
 \subsection{SpaceCoMP Protocol Implementation}
 
-The SpaceCoMP implementation connects mission application logic, job
+LeoDOS implements SpaceCoMP by connecting mission application logic, job
 coordination, and communication on each satellite. Mission application code
 supplies its Collect, Map, and Reduce logic by implementing the
 \code{SpaceComp} trait. This application is connected to the SpaceCoMP
@@ -1816,7 +1816,7 @@ type and job identifier before sending. On the receiving side,
 
 \subsection{SRSPP Protocol Implementation}
 
-The SRSPP implementation separates the interface used to send and receive
+LeoDOS implements SRSPP by separating the interface used to send and receive
 messages from the driver that exchanges packets with the network layer. Both
 parts operate on connection state owned by \code{SrsppEndpoint}. The endpoint
 contains a fixed number of sender slots and receiver states, allowing several
@@ -1848,14 +1848,14 @@ state through \code{SyncRefCell}, which prevents overlapping mutable access.
 
 \subsection{Routing Protocol Implementation}
 
-Packet forwarding is implemented independently of next-hop selection and cFS
-integration. \code{Router} contains the forwarding state and exposes it through
-the \code{NetworkWrite} and \code{NetworkRead} traits. These traits allow SRSPP
-and other transport protocols to exchange packets without depending on a
-particular routing implementation. The router contains one data link for each
-neighbouring satellite and one ground link. Each link implements the
-\code{Datalink} trait and is stored in a \code{Port} together with the buffers
-and outgoing queue used for forwarding.
+LeoDOS implements ISL routing by separating packet forwarding from next-hop
+selection and cFS integration. \code{Router} contains the forwarding state and
+exposes it through the \code{NetworkWrite} and \code{NetworkRead} traits. These
+traits allow SRSPP and other transport protocols to exchange packets without
+depending on a particular routing implementation. The router contains one data
+link for each neighbouring satellite and one ground link. Each link implements
+the \code{Datalink} trait and is stored in a \code{Port} together with the
+buffers and outgoing queue used for forwarding.
 
 Next-hop selection is delegated to the \code{RoutingAlgorithm} trait. Its
 \code{route} method receives the current satellite, destination address, and
