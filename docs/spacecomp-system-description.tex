@@ -18,7 +18,7 @@
 \usepackage{upquote}
 \usepackage{xcolor}
 
-\usetikzlibrary{arrows.meta,positioning}
+\usetikzlibrary{arrows.meta,calc,positioning}
 
 \hypersetup{
   colorlinks=true,
@@ -1771,12 +1771,12 @@ cFS Rust wrapper & \githubfile{crates/leodos-libcfs/src/lib.rs} \\
 \endgroup
 
 \clearpage
-\subsection{SpaceCoMP}
+\subsection{SpaceCoMP Protocol Implementation}
 
-SpaceCoMP is implemented by \code{SpaceCompNode}, which combines one instance
-of the mission application, such as \code{MyApp}, with an SRSPP endpoint,
-coordinator state, input channels, a queue for messages delivered locally, and
-a bounded task pool for asynchronous Collect, Map, and Reduce invocations.
+Implementing SpaceCoMP requires a node to coordinate jobs, invoke the assigned
+Collect, Map, and Reduce methods, and deliver data between those methods. These
+responsibilities are implemented by separate components that
+\code{SpaceCompNode} brings together.
 Figure~\ref{fig:spacecomp-implementation} shows these components and how they
 interact.
 
@@ -1786,23 +1786,23 @@ interact.
   component/.style={
     draw=black!45,
     fill=layerblue,
-    minimum width=28mm,
+    minimum width=31mm,
     minimum height=10mm,
     align=center,
     font=\scriptsize
   },
-  channel/.style={
+  storage/.style={
     draw=black!45,
     fill=layergreen,
-    minimum width=62mm,
-    minimum height=12mm,
+    minimum width=31mm,
+    minimum height=10mm,
     align=center,
     font=\scriptsize
   },
   external/.style={
     draw=black!45,
     fill=layergray,
-    minimum width=30mm,
+    minimum width=31mm,
     minimum height=10mm,
     align=center,
     font=\scriptsize
@@ -1811,28 +1811,22 @@ interact.
   both/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]}, thick, draw=black!65},
   label/.style={font=\tiny, fill=white, inner sep=1pt}
 ]
-\node[component] (dispatch) {Message\\dispatcher};
-\node[component, above=11mm of dispatch] (coordinator) {
-  Coordinator state\\\code{AssignmentState}
-};
-\node[component, right=20mm of dispatch] (tasks) {Bounded\\role tasks};
-\node[external, right=14mm of tasks] (app) {
-  Mission application\\\code{A: SpaceComp}
-};
-\node[channel, below=14mm of tasks, xshift=-24mm] (channels) {
-  SpaceCoMP channel implementations\\
-  \code{AnySpaceCompTx} and \code{ChannelRx}
-};
-\node[external, below=11mm of channels] (network) {
-  \code{InputChannels} and \code{SrsppEndpoint}
-};
+\node[component] (dispatch) {Message dispatcher};
+\node[component, left=16mm of dispatch] (coordinator) {Coordinator};
+\node[external, right=16mm of dispatch] (endpoint) {SRSPP endpoint};
+\node[component, below=14mm of dispatch] (tasks) {Role task pool};
+\node[external, left=16mm of tasks] (app) {Mission application};
+\node[storage, below left=14mm and 8mm of tasks] (inputs) {\code{InputChannels}};
+\node[component, below right=14mm and 8mm of tasks] (remote) {\code{SpaceCompTx}};
 
-\draw[both] (dispatch) -- node[label, right] {jobs and readiness} (coordinator);
-\draw[flow] (dispatch) -- node[label, above] {assignments} (tasks);
-\draw[both] (tasks) -- node[label, above] {method call} (app);
-\draw[both] (dispatch.south) -- node[label, left] {messages} (channels.north west);
-\draw[both] (tasks.south) -- node[label, right] {\code{Tx} and \code{Rx}} (channels.north east);
-\draw[both] (channels) -- node[label, right] {data and control} (network);
+\draw[both] (coordinator) -- (dispatch);
+\draw[flow] (endpoint) -- (dispatch);
+\draw[flow] (dispatch) -- (tasks);
+\draw[both] (tasks) -- (app);
+\draw[both] (tasks) -- (inputs);
+\draw[flow] (tasks) -- (remote);
+\draw[flow] (dispatch.south west) -- ++(-5mm,-5mm) |- (inputs.east);
+\draw[flow] (remote.east) -| (endpoint.south);
 \end{tikzpicture}
 \caption{SpaceCoMP implementation components.}
 \label{fig:spacecomp-implementation}
@@ -1869,12 +1863,13 @@ completion and propagate \code{RoleFailure} through the receiving
 \code{ChannelRx}.
 
 \clearpage
-\subsection{SRSPP}
+\subsection{SRSPP Protocol Implementation}
 
-SRSPP is implemented with sender and receiver state machines, an asynchronous
-driver, and handles for the layer above. \code{SrsppEndpoint} owns a bounded
-set of sender slots and the shared receiver state. Its methods create handles
-that borrow this state, while \code{SrsppEndpoint::run} implements the driver.
+Implementing SRSPP requires the protocol state to remain independent of the
+asynchronous code that reads and writes packets. Sender and receiver state
+machines implement the protocol rules, while a driver performs input, output,
+and timer operations. Handles provide access to this state from the layer
+above.
 Figure~\ref{fig:srspp-implementation} shows these components and how they
 interact.
 
@@ -1884,7 +1879,7 @@ interact.
   component/.style={
     draw=black!45,
     fill=layerblue,
-    minimum width=48mm,
+    minimum width=35mm,
     minimum height=10mm,
     align=center,
     font=\scriptsize
@@ -1892,15 +1887,15 @@ interact.
   state/.style={
     draw=black!45,
     fill=layergreen,
-    minimum width=78mm,
-    minimum height=20mm,
+    minimum width=35mm,
+    minimum height=10mm,
     align=center,
     font=\scriptsize
   },
   external/.style={
     draw=black!45,
     fill=layergray,
-    minimum width=48mm,
+    minimum width=42mm,
     minimum height=10mm,
     align=center,
     font=\scriptsize
@@ -1908,24 +1903,23 @@ interact.
   both/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]}, thick, draw=black!65},
   label/.style={font=\tiny, fill=white, inner sep=1pt}
 ]
-\node[component] (handles) {
-  Handles\\
-  \code{EndpointSender}, \code{EndpointReceiver}, \code{EndpointListener}
-};
-\node[state, below=11mm of handles] (state) {
-  Handle--driver channel: shared state through \code{SyncRefCell}\\[1mm]
-  Sender state: state machine, pending actions, and timers\\
-  Receiver state: state machines, reassembly, and completed messages
-};
-\node[component, below=11mm of state] (driver) {
-  Driver\\\code{SrsppEndpoint::run}
+\node[component] (sender) {\code{EndpointSender}};
+\node[component, right=8mm of sender] (receiver) {\code{EndpointReceiver}};
+\node[component, right=8mm of receiver] (listener) {\code{EndpointListener}};
+\node[state, below=14mm of sender, xshift=10mm] (senderstate) {Sender slots};
+\node[state, below=14mm of listener, xshift=-10mm] (receiverstate) {Receiver state};
+\node[component, below=17mm of $(senderstate)!0.5!(receiverstate)$] (driver) {
+  SRSPP driver
 };
 \node[external, below=11mm of driver] (network) {
-  Network layer\\\code{NetworkRead} and \code{NetworkWrite}
+  Network layer
 };
 
-\draw[both] (handles) -- node[label, right] {send and receive} (state);
-\draw[both] (state) -- node[label, right] {events and actions} (driver);
+\draw[both] (sender) -- node[label, left] {\code{SyncRefCell}} (senderstate);
+\draw[both] (receiver) -- node[label, left] {\code{SyncRefCell}} (receiverstate);
+\draw[both] (listener) -- node[label, right] {\code{SyncRefCell}} (receiverstate);
+\draw[both] (senderstate) -- node[label, left] {actions and ACKs} (driver);
+\draw[both] (receiverstate) -- node[label, right] {packets and ACKs} (driver);
 \draw[both] (driver) -- node[label, right] {Space Packets} (network);
 \end{tikzpicture}
 \caption{SRSPP implementation components.}
@@ -1959,15 +1953,12 @@ state machine identified by its source address, connection ID, and packet type.
 and End-of-stream events stored by the receiver state machines.
 
 \clearpage
-\subsection{Routing}
+\subsection{Routing Protocol Implementation}
 
-Routing is implemented by the generic \code{Router} type and the
-\code{RoutingAlgorithm} trait. \code{Router} contains one \code{Port} for each
-of the north, south, east, west, and ground links. Each \code{Port} contains
-the data link, an input buffer, an outgoing queue implemented with
-\code{RingBuffer}, and a buffer used while writing a queued packet.
-\code{Router} also stores the selected routing algorithm, its own address, and
-a clock. The router cFS app adapts this generic implementation to cFS.
+Implementing routing involves two separate concerns: selecting the next hop and
+moving a packet through the selected link. \code{RoutingAlgorithm} implements
+the first concern, while \code{Router} implements the second. A cFS adapter
+connects the generic router to the Software Bus.
 Figure~\ref{fig:routing-implementation} shows these components and how they
 interact.
 
@@ -2010,25 +2001,22 @@ interact.
   both/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]}, thick, draw=black!65},
   label/.style={font=\tiny, fill=white, inner sep=1pt}
 ]
-\node[external] (apps) {Local cFS apps};
-\node[component, right=14mm of apps] (routerapp) {
-  Router cFS app\\Software Bus bridge
-};
+\node[external] (apps) {Software Bus};
+\node[component, right=14mm of apps] (routerapp) {cFS adapter};
 \node[component, right=14mm of routerapp] (router) {
-  \code{Router}\\
-  \code{NetworkRead} and \code{NetworkWrite}
+  \code{Router}
 };
 \node[decision, above=11mm of router] (algorithm) {
-  \code{RoutingAlgorithm}\\next-hop decision
+  \code{RoutingAlgorithm}
 };
 
-\node[port, below=16mm of router, xshift=-54mm] (north) {North\\link and queue};
-\node[port, right=2mm of north] (south) {South\\link and queue};
-\node[port, right=2mm of south] (east) {East\\link and queue};
-\node[port, right=2mm of east] (west) {West\\link and queue};
-\node[port, right=2mm of west] (ground) {Ground\\link and queue};
+\node[port, below=16mm of router, xshift=-54mm] (north) {North};
+\node[port, right=2mm of north] (south) {South};
+\node[port, right=2mm of south] (east) {East};
+\node[port, right=2mm of east] (west) {West};
+\node[port, right=2mm of west] (ground) {Ground};
 
-\draw[both] (apps) -- node[label, above] {Software Bus} (routerapp);
+\draw[both] (apps) -- node[label, above] {messages} (routerapp);
 \draw[both] (routerapp) -- node[label, above] {packets} (router);
 \draw[both] (router) -- node[label, right] {destination and next hop} (algorithm);
 \draw[both] (router.south) -- ++(0,-6mm) -| (north.north);
