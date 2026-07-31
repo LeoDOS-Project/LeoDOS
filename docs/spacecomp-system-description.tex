@@ -1850,13 +1850,16 @@ payloads that arrive out of order and reconstructs complete messages.
 Reassembler described in Section~\ref{sec:srspp-reassembly}. Selecting another
 reassembler changes how out-of-order payloads are stored and assembled.
 
-Network communication is performed by the SRSPP driver, implemented by
-\code{SrsppEndpoint::run}. \code{SpaceCompNode} passes its
-\code{PointToPoint} value to \code{run}. The driver reads through
-\code{NetworkRead}, passes each packet to the appropriate sender or receiver
-machine, writes packets and acknowledgments through \code{NetworkWrite}, and
-processes timer expirations. The endpoint handles and driver share protocol
-state through \code{SyncRefCell}, which prevents overlapping mutable access.
+\code{SrsppEndpoint::run} implements the SRSPP driver, which passes incoming
+packets to the corresponding state machine, sends outgoing packets and
+acknowledgments, and processes timer expirations. It accepts any network
+implementation that implements the \code{NetworkRead} and \code{NetworkWrite}
+traits. The driver runs concurrently with the application code that uses the
+\mbox{SRSPP} endpoint. The driver and endpoint communicate by sharing the same
+protocol state. This is achieved using a \code{SyncRefCell}, which applies Rust's
+borrowing rules at runtime. \code{SyncRefCell} additionally requires that all
+accesses are performed by synchronous code, so the state cannot be borrowed
+across an \code{await} point.
 
 \subsection{Routing Protocol Implementation}
 
