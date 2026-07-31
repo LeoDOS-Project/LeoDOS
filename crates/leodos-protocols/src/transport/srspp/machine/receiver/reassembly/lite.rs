@@ -5,12 +5,12 @@ use heapless::Vec;
 use super::super::super::assert_valid_window_size;
 use super::super::DataOutcome;
 use super::super::GapOutcome;
-use super::super::ReceiverBackend;
+use super::super::Reassembler;
 use super::super::ReceiverError;
 use super::super::base::ReceiverBase;
 use super::super::utils::GapTracker;
 
-/// Half-memory backend — reorder and reassembly share one buffer.
+/// Reassembler in which reordering and reassembly share one buffer.
 ///
 /// Use when memory is scarce: segments are placed directly at
 /// their final byte offset in a single flat buffer, so there is
@@ -24,7 +24,7 @@ use super::super::utils::GapTracker;
 /// * `REASM` — reassembly buffer size (the only buffer)
 /// * `WIN` — maximum gap tracker intervals
 /// * `MTU` — maximum segment payload size
-pub struct LiteReceiver<const REASM: usize, const WIN: usize, const MTU: usize> {
+pub struct LiteReassembler<const REASM: usize, const WIN: usize, const MTU: usize> {
     /// Sequence tracking state.
     base: ReceiverBase,
     /// Contiguous buffer where segments are placed at computed offsets.
@@ -45,8 +45,8 @@ pub struct LiteReceiver<const REASM: usize, const WIN: usize, const MTU: usize> 
     pending_segs: u16,
 }
 
-impl<const REASM: usize, const WIN: usize, const MTU: usize> ReceiverBackend
-    for LiteReceiver<REASM, WIN, MTU>
+impl<const REASM: usize, const WIN: usize, const MTU: usize> Reassembler
+    for LiteReassembler<REASM, WIN, MTU>
 {
     fn new() -> Self {
         const { assert_valid_window_size::<WIN>() };
@@ -169,7 +169,7 @@ impl<const REASM: usize, const WIN: usize, const MTU: usize> ReceiverBackend
     }
 }
 
-impl<const REASM: usize, const WIN: usize, const MTU: usize> LiteReceiver<REASM, WIN, MTU> {
+impl<const REASM: usize, const WIN: usize, const MTU: usize> LiteReassembler<REASM, WIN, MTU> {
     /// Maximum number of segments that fit in the reassembly buffer.
     const MAX_SEGS: usize = REASM / MTU;
 
@@ -292,7 +292,7 @@ mod tests {
 
     const MTU: usize = 64;
 
-    type Rx = LiteReceiver<{ 8 * MTU }, 8, MTU>;
+    type Rx = LiteReassembler<{ 8 * MTU }, 8, MTU>;
 
     fn make() -> Rx {
         Rx::new()

@@ -41,10 +41,10 @@ use crate::transport::srspp::dtn::AlwaysReachable;
 use crate::transport::srspp::dtn::MessageStore;
 use crate::transport::srspp::dtn::NoStore;
 use crate::transport::srspp::dtn::Reachable;
-use crate::transport::srspp::machine::receiver::ReceiverBackend;
+use crate::transport::srspp::machine::receiver::PackedReassembler;
+use crate::transport::srspp::machine::receiver::Reassembler;
 use crate::transport::srspp::machine::receiver::ReceiverConfig;
 use crate::transport::srspp::machine::receiver::ReceiverError;
-use crate::transport::srspp::machine::receiver::ReceiverMachine;
 use crate::transport::srspp::machine::sender::SenderActions;
 use crate::transport::srspp::machine::sender::SenderConfig;
 use crate::transport::srspp::machine::sender::SenderError;
@@ -164,14 +164,14 @@ pub struct SrsppEndpoint<
     P: BufferPool + 'pool,
     S: MessageStore = NoStore,
     Re: Reachable = AlwaysReachable,
-    Rb: ReceiverBackend = ReceiverMachine<8, 512, 4096, 8192>,
+    Ra: Reassembler = PackedReassembler<8, 512, 4096, 8192>,
     const WIN: usize = 8,
     const MTU: usize = 512,
     const MAX_TX: usize = 4,
     const MAX_STREAMS: usize = 4,
 > {
     tx_slots: Vec<TxSlot<'pool, E, P, WIN, MTU>, MAX_TX>,
-    rx_state: SyncRefCell<MultiReceiverState<E, Rb, MAX_STREAMS>>,
+    rx_state: SyncRefCell<MultiReceiverState<E, Ra, MAX_STREAMS>>,
     bound_sources: SyncRefCell<Vec<Address, MAX_STREAMS>>,
     mode: Cell<Mode>,
     shutdown: Cell<bool>,
@@ -210,12 +210,12 @@ impl<
     P: BufferPool + 'pool,
     S: MessageStore,
     Re: Reachable,
-    Rb: ReceiverBackend,
+    Ra: Reassembler,
     const WIN: usize,
     const MTU: usize,
     const MAX_TX: usize,
     const MAX_STREAMS: usize,
-> SrsppEndpoint<'pool, E, P, S, Re, Rb, WIN, MTU, MAX_TX, MAX_STREAMS>
+> SrsppEndpoint<'pool, E, P, S, Re, Ra, WIN, MTU, MAX_TX, MAX_STREAMS>
 {
     /// Constructs a new endpoint with `MAX_TX` pre-allocated sender slots.
     ///
@@ -321,7 +321,7 @@ impl<
     pub fn receiver(
         &self,
         source: Address,
-    ) -> Result<EndpointReceiver<'_, E, Rb, MAX_STREAMS>, EndpointError<E>> {
+    ) -> Result<EndpointReceiver<'_, E, Ra, MAX_STREAMS>, EndpointError<E>> {
         if self.mode.get() == Mode::Mailbox {
             return Err(EndpointError::MailboxActive);
         }
@@ -348,7 +348,7 @@ impl<
     ///
     /// Errors if a mailbox already exists (rule 1) or any explicit
     /// receiver is active (rule 3).
-    pub fn mailbox(&self) -> Result<EndpointMailbox<'_, E, Rb, MAX_STREAMS>, EndpointError<E>> {
+    pub fn mailbox(&self) -> Result<EndpointMailbox<'_, E, Ra, MAX_STREAMS>, EndpointError<E>> {
         match self.mode.get() {
             Mode::Mailbox => return Err(EndpointError::MailboxExists),
             Mode::Receivers => return Err(EndpointError::ReceiversActive),
@@ -623,7 +623,7 @@ impl<
         let recv_done = self.rx_state.with(|s| {
             s.streams
                 .iter()
-                .all(|(_, stream)| stream.eos_observed && !stream.machine.has_message())
+                .all(|(_, stream)| stream.eos_observed && !stream.reassembler.has_message())
         });
         senders_idle && recv_done
     }
@@ -923,15 +923,15 @@ impl<
 ///
 /// Drop releases the source so the endpoint may switch back to mailbox
 /// mode (or accept a new explicit receiver for a different source).
-pub struct EndpointReceiver<'a, E, Rb: ReceiverBackend, const MAX_STREAMS: usize> {
-    rx_state: &'a SyncRefCell<MultiReceiverState<E, Rb, MAX_STREAMS>>,
+pub struct EndpointReceiver<'a, E, Ra: Reassembler, const MAX_STREAMS: usize> {
+    rx_state: &'a SyncRefCell<MultiReceiverState<E, Ra, MAX_STREAMS>>,
     bound_sources: &'a SyncRefCell<Vec<Address, MAX_STREAMS>>,
     mode: &'a Cell<Mode>,
     source: Address,
 }
 
-impl<'a, E, Rb: ReceiverBackend, const MAX_STREAMS: usize> Drop
-    for EndpointReceiver<'a, E, Rb, MAX_STREAMS>
+impl<'a, E, Ra: Reassembler, const MAX_STREAMS: usize> Drop
+    for EndpointReceiver<'a, E, Ra, MAX_STREAMS>
 {
     fn drop(&mut self) {
         let now_empty = self.bound_sources.with_mut(|bs| {
@@ -946,8 +946,8 @@ impl<'a, E, Rb: ReceiverBackend, const MAX_STREAMS: usize> Drop
     }
 }
 
-impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
-    EndpointReceiver<'a, E, Rb, MAX_STREAMS>
+impl<'a, E: Clone, Ra: Reassembler, const MAX_STREAMS: usize>
+    EndpointReceiver<'a, E, Ra, MAX_STREAMS>
 {
     /// Returns the bound source.
     pub fn source(&self) -> Address {
@@ -1024,7 +1024,7 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
                     .rx_state
                     .with_mut(|s| -> Result<Option<Ret>, ReceiverError> {
                         let stream = s.streams.get_mut(&connection).unwrap();
-                        let Some((ret, outcome)) = stream.machine.consume_message(f)? else {
+                        let Some((ret, outcome)) = stream.reassembler.consume_message(f)? else {
                             return Ok(None);
                         };
                         apply_consumption_outcome(stream, outcome);
@@ -1039,21 +1039,21 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
 /// Multi-source inbound view.
 ///
 /// Receives messages from any source. Drop releases mailbox mode.
-pub struct EndpointMailbox<'a, E, Rb: ReceiverBackend, const MAX_STREAMS: usize> {
-    rx_state: &'a SyncRefCell<MultiReceiverState<E, Rb, MAX_STREAMS>>,
+pub struct EndpointMailbox<'a, E, Ra: Reassembler, const MAX_STREAMS: usize> {
+    rx_state: &'a SyncRefCell<MultiReceiverState<E, Ra, MAX_STREAMS>>,
     mode: &'a Cell<Mode>,
 }
 
-impl<'a, E, Rb: ReceiverBackend, const MAX_STREAMS: usize> Drop
-    for EndpointMailbox<'a, E, Rb, MAX_STREAMS>
+impl<'a, E, Ra: Reassembler, const MAX_STREAMS: usize> Drop
+    for EndpointMailbox<'a, E, Ra, MAX_STREAMS>
 {
     fn drop(&mut self) {
         self.mode.set(Mode::None);
     }
 }
 
-impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
-    EndpointMailbox<'a, E, Rb, MAX_STREAMS>
+impl<'a, E: Clone, Ra: Reassembler, const MAX_STREAMS: usize>
+    EndpointMailbox<'a, E, Ra, MAX_STREAMS>
 {
     /// Receives the next event from any source.
     ///
@@ -1126,7 +1126,7 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
                     .rx_state
                     .with_mut(|s| -> Result<Option<Ret>, ReceiverError> {
                         let stream = s.streams.get_mut(&connection).unwrap();
-                        let Some((ret, outcome)) = stream.machine.consume_message(f)? else {
+                        let Some((ret, outcome)) = stream.reassembler.consume_message(f)? else {
                             return Ok(None);
                         };
                         apply_consumption_outcome(stream, outcome);
@@ -1165,14 +1165,14 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
                             return Poll::Ready(Ok((*connection, None)));
                         }
                         Some(PeekOutcome::Data) => {
-                            let Some(len) = stream.machine.message_len() else {
+                            let Some(len) = stream.reassembler.message_len() else {
                                 continue;
                             };
-                            let decision = f(*connection, stream.machine.reassembly_data(len));
+                            let decision = f(*connection, stream.reassembler.reassembly_data(len));
                             let ReceiveDecision::Accept(value) = decision else {
                                 continue;
                             };
-                            let consumed = stream.machine.consume_message(|_| ());
+                            let consumed = stream.reassembler.consume_message(|_| ());
                             let outcome = match consumed {
                                 Ok(Some(((), outcome))) => outcome,
                                 Ok(None) => {
@@ -1210,11 +1210,11 @@ enum PeekOutcome {
 /// Returns `Some(Data)` whenever a payload is ready (including 0-byte
 /// payloads, which are valid DATA), `Some(Eos)` once the EOS sequence
 /// has been ACKed and the consumer has not yet observed it, or `None`.
-fn peek_recv_event<R: ReceiverBackend>(stream: &StreamState<R>) -> Option<PeekOutcome> {
+fn peek_recv_event<R: Reassembler>(stream: &StreamState<R>) -> Option<PeekOutcome> {
     if pending_eos_message(stream) {
         return Some(PeekOutcome::Eos);
     }
-    if stream.machine.has_message() {
+    if stream.reassembler.has_message() {
         return Some(PeekOutcome::Data);
     }
     if !stream.eos_observed && eos_reached(stream) {
@@ -1226,7 +1226,7 @@ fn peek_recv_event<R: ReceiverBackend>(stream: &StreamState<R>) -> Option<PeekOu
 /// Consume the next recv event for `stream`, copying any payload bytes
 /// into `buf` and updating the stream's EOS-observed state. Returns
 /// `None` when the stream has nothing ready.
-fn take_recv_event<R: ReceiverBackend>(
+fn take_recv_event<R: Reassembler>(
     stream: &mut StreamState<R>,
     buf: &mut [u8],
 ) -> Result<Option<RecvKind>, ReceiverError> {
@@ -1235,8 +1235,8 @@ fn take_recv_event<R: ReceiverBackend>(
         stream.eos_observed = true;
         return Ok(Some(RecvKind::Eos));
     }
-    if stream.machine.has_message() {
-        let Some((len, outcome)) = stream.machine.consume_message(|message| {
+    if stream.reassembler.has_message() {
+        let Some((len, outcome)) = stream.reassembler.consume_message(|message| {
             let len = message.len().min(buf.len());
             buf[..len].copy_from_slice(&message[..len]);
             len
@@ -1254,22 +1254,20 @@ fn take_recv_event<R: ReceiverBackend>(
     Ok(None)
 }
 
-fn pending_eos_message<R: ReceiverBackend>(stream: &StreamState<R>) -> bool {
-    !stream.eos_observed && stream.machine.message_len() == Some(0) && eos_reached(stream)
+fn pending_eos_message<R: Reassembler>(stream: &StreamState<R>) -> bool {
+    !stream.eos_observed && stream.reassembler.message_len() == Some(0) && eos_reached(stream)
 }
 
-fn discard_eos_message<R: ReceiverBackend>(
-    stream: &mut StreamState<R>,
-) -> Result<(), ReceiverError> {
+fn discard_eos_message<R: Reassembler>(stream: &mut StreamState<R>) -> Result<(), ReceiverError> {
     if pending_eos_message(stream) {
-        if let Some((_, outcome)) = stream.machine.consume_message(|_| ())? {
+        if let Some((_, outcome)) = stream.reassembler.consume_message(|_| ())? {
             apply_consumption_outcome(stream, outcome);
         }
     }
     Ok(())
 }
 
-fn apply_consumption_outcome<R: ReceiverBackend>(
+fn apply_consumption_outcome<R: Reassembler>(
     stream: &mut StreamState<R>,
     outcome: crate::transport::srspp::machine::receiver::DataOutcome,
 ) {

@@ -13,8 +13,8 @@ use leodos_protocols::network::isl::torus::Point;
 use leodos_protocols::network::spp::Apid;
 use leodos_protocols::transport::srspp::api::tokio::SrsppReceiver;
 use leodos_protocols::transport::srspp::api::tokio::SrsppSender;
+use leodos_protocols::transport::srspp::machine::receiver::PackedReassembler;
 use leodos_protocols::transport::srspp::machine::receiver::ReceiverConfig;
-use leodos_protocols::transport::srspp::machine::receiver::ReceiverMachine;
 use leodos_protocols::transport::srspp::machine::sender::SenderConfig;
 use leodos_protocols::transport::srspp::packet::SrsppDataPacket;
 use leodos_protocols::transport::srspp::rto::FixedRto;
@@ -124,7 +124,12 @@ async fn sender_retransmits_after_an_acknowledgment_is_lost() {
     .unwrap();
     let mut receiver: SrsppReceiver<
         _,
-        ReceiverMachine<WINDOW_SIZE, MAXIMUM_PACKET_SIZE, SEND_BUFFER_SIZE, REASSEMBLY_BUFFER_SIZE>,
+        PackedReassembler<
+            WINDOW_SIZE,
+            MAXIMUM_PACKET_SIZE,
+            SEND_BUFFER_SIZE,
+            REASSEMBLY_BUFFER_SIZE,
+        >,
         MAXIMUM_PACKET_SIZE,
     > = SrsppReceiver::new(receiver_config, SENDER, receiver_link, TICKS_PER_SECOND);
 

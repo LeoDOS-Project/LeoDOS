@@ -168,9 +168,9 @@ SpaceCoMP reserves. `start()` uses the documented defaults, while
 - [x] Reject a job plan before assignment when it would exceed the limits of a
   satellite selected for that job.
 
-## Packed Receiver Retention
+## Packed Reassembler Retention
 
-`PackedReceiver::deliver_buffered()` previously cleared its temporary byte
+`PackedReassembler::deliver_buffered()` previously cleared its temporary byte
 storage after it processed an in-order packet, even when a later out-of-order
 packet remained stored. A later packet could reuse those bytes and overwrite
 the payload of the acknowledged packet.

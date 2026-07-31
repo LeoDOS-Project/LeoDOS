@@ -13,8 +13,8 @@ use leodos_protocols::transport::srspp::api::tokio::SrsppReceiver;
 use leodos_protocols::transport::srspp::api::tokio::SrsppSender;
 use leodos_protocols::transport::srspp::dtn::AlwaysReachable;
 use leodos_protocols::transport::srspp::dtn::Reachable;
+use leodos_protocols::transport::srspp::machine::receiver::PackedReassembler;
 use leodos_protocols::transport::srspp::machine::receiver::ReceiverConfig;
-use leodos_protocols::transport::srspp::machine::receiver::ReceiverMachine;
 use leodos_protocols::transport::srspp::machine::sender::SenderConfig;
 use leodos_protocols::transport::srspp::packet::SrsppDataPacket;
 use leodos_protocols::transport::srspp::rto::FixedRto;
@@ -387,7 +387,7 @@ pub async fn ping_via_gateway(
         .build();
     let mut receiver: SrsppReceiver<
         _,
-        ReceiverMachine<SRSPP_WIN, SRSPP_MTU, SRSPP_BUF_SIZE, RX_REASM_BUF>,
+        PackedReassembler<SRSPP_WIN, SRSPP_MTU, SRSPP_BUF_SIZE, RX_REASM_BUF>,
         SRSPP_MTU,
     > = SrsppReceiver::new(receiver_config, target, receiver_link, SRSPP_TICKS_PER_SEC);
 
@@ -546,7 +546,7 @@ pub async fn wordcount_via_gateway(
         .build();
     let mut receiver: SrsppReceiver<
         _,
-        ReceiverMachine<SRSPP_WIN, SRSPP_MTU, SRSPP_BUF_SIZE, RX_REASM_BUF>,
+        PackedReassembler<SRSPP_WIN, SRSPP_MTU, SRSPP_BUF_SIZE, RX_REASM_BUF>,
         SRSPP_MTU,
     > = SrsppReceiver::accept_any_sender(receiver_config, receiver_link, SRSPP_TICKS_PER_SEC);
 

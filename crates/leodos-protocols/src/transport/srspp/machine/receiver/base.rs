@@ -1,6 +1,6 @@
 use crate::network::spp::SequenceCount;
 
-/// Sequence tracking state shared by all receiver backends.
+/// Sequence tracking state shared by all reassemblers.
 pub struct ReceiverBase {
     /// Next expected sequence number.
     expected_seq: u16,

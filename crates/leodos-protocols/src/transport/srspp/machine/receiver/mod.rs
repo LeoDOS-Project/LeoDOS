@@ -1,16 +1,16 @@
 //! Receiver state machine for SRSPP.
 
 mod base;
-/// Shared data structures used by receiver backends.
+/// Shared data structures used by reassemblers.
 pub mod utils;
 
-/// Receiver backends with different performance and memory tradeoffs.
+/// Reassemblers with different performance and memory tradeoffs.
 pub mod reassembly;
 
-pub use reassembly::dumb::DumbReceiver;
-pub use reassembly::fast::FastReceiver;
-pub use reassembly::lite::LiteReceiver;
-pub use reassembly::packed::PackedReceiver;
+pub use reassembly::dumb::DumbReassembler;
+pub use reassembly::fast::FastReassembler;
+pub use reassembly::lite::LiteReassembler;
+pub use reassembly::packed::PackedReassembler;
 
 use crate::network::isl::address::Address;
 use crate::network::spp::Apid;
@@ -51,7 +51,7 @@ pub struct HandleResult {
     pub progress_timer: Option<TimerAction>,
 }
 
-/// Outcome of processing a data packet in the backend.
+/// Outcome of processing a data packet in a reassembler.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub struct DataOutcome {
     /// Whether the expected sequence advanced (gap filled or in-order delivery).
@@ -60,7 +60,7 @@ pub struct DataOutcome {
     pub has_gap: bool,
 }
 
-/// Outcome of skipping a gap in the backend.
+/// Outcome of skipping a gap in a reassembler.
 #[derive(Debug, Copy, Clone)]
 pub struct GapOutcome {
     /// Whether out-of-order packets remain buffered after the skip.
@@ -101,20 +101,7 @@ pub struct ReceiverConfig {
     pub progress_timeout_ticks: Option<u32>,
 }
 
-/// Default receiver backend (alias for [`PackedReceiver`]).
-///
-/// * `WIN` — maximum number of out-of-order packets to buffer
-/// * `MAX_PAYLOAD` — maximum payload size of one packet
-/// * `BUF` — reorder slab capacity in bytes
-/// * `REASM` — maximum reassembled message size
-pub type ReceiverMachine<
-    const WIN: usize,
-    const MAX_PAYLOAD: usize,
-    const BUF: usize,
-    const REASM: usize,
-> = PackedReceiver<WIN, MAX_PAYLOAD, BUF, REASM>;
-
-/// ACK and timer state, driven by `DataOutcome`/`GapOutcome` from a backend.
+/// ACK and timer state, driven by `DataOutcome`/`GapOutcome` from a reassembler.
 pub struct AckState {
     /// Address of the remote sender (ACK destination).
     remote_address: Option<Address>,
@@ -188,7 +175,7 @@ impl AckState {
         }
     }
 
-    /// Produce ACK/timer actions after the backend processed a data packet.
+    /// Produce ACK/timer actions after the reassembler processed a data packet.
     pub fn on_data(
         &mut self,
         outcome: DataOutcome,
@@ -224,7 +211,7 @@ impl AckState {
         }
     }
 
-    /// Produce timer actions after the backend skipped a gap.
+    /// Produce timer actions after the reassembler skipped a gap.
     pub fn on_gap_skip(&mut self, outcome: GapOutcome) -> HandleResult {
         let progress_timer = (!outcome.has_gap).then(|| TimerAction::Stop).or_else(|| {
             self.progress_timeout_ticks
@@ -238,9 +225,9 @@ impl AckState {
     }
 }
 
-/// Trait abstracting over receiver backends (buffering and delivery only).
-pub trait ReceiverBackend: Sized {
-    /// Create a new backend with empty buffers.
+/// Stores packet payloads and reassembles messages at a receiver.
+pub trait Reassembler: Sized {
+    /// Create a new reassembler with empty buffers.
     fn new() -> Self;
     /// Process a received data packet.
     fn handle_data(
@@ -322,7 +309,7 @@ mod tests {
         }
     }
 
-    fn consume_and_compare<R: ReceiverBackend>(rx: &mut R, expected: &[u8]) {
+    fn consume_and_compare<R: Reassembler>(rx: &mut R, expected: &[u8]) {
         let consumed = rx
             .consume_message(|message| message == expected)
             .unwrap()
@@ -330,13 +317,13 @@ mod tests {
         assert_eq!(consumed, Some(true));
     }
 
-    fn discard_message<R: ReceiverBackend>(rx: &mut R) {
+    fn discard_message<R: Reassembler>(rx: &mut R) {
         assert!(rx.consume_message(|_| ()).unwrap().is_some());
     }
 
-    // ── Generic test functions (all backends) ──
+    // ── Generic test functions (all reassemblers) ──
 
-    fn test_immediate_ack<R: ReceiverBackend>() {
+    fn test_immediate_ack<R: Reassembler>() {
         let mut rx = R::new();
         let mut ack = AckState::new(&make_config(), test_remote_address());
         let outcome = rx
@@ -350,7 +337,7 @@ mod tests {
         assert!(r.ack.is_some());
     }
 
-    fn test_delayed_ack_starts_timer<R: ReceiverBackend>() {
+    fn test_delayed_ack_starts_timer<R: Reassembler>() {
         let mut rx = R::new();
         let mut ack = AckState::new(&make_delayed_config(), test_remote_address());
         let outcome = rx
@@ -368,7 +355,7 @@ mod tests {
         assert!(r.ack.is_none());
     }
 
-    fn test_ack_timeout_sends_ack<R: ReceiverBackend>() {
+    fn test_ack_timeout_sends_ack<R: Reassembler>() {
         let mut rx = R::new();
         let mut ack = AckState::new(&make_delayed_config(), test_remote_address());
         let outcome = rx
@@ -383,7 +370,7 @@ mod tests {
         assert!(r.ack.is_some());
     }
 
-    fn test_receive_single_packet<R: ReceiverBackend>() {
+    fn test_receive_single_packet<R: Reassembler>() {
         let mut rx = R::new();
         rx.handle_data(
             SequenceCount::from(0),
@@ -395,7 +382,7 @@ mod tests {
         consume_and_compare(&mut rx, &[1, 2, 3, 4, 5]);
     }
 
-    fn test_out_of_order_delivery<R: ReceiverBackend>() {
+    fn test_out_of_order_delivery<R: Reassembler>() {
         let mut rx = R::new();
         let mut ack = AckState::new(&make_config(), test_remote_address());
         let outcome = rx
@@ -410,7 +397,7 @@ mod tests {
         assert!(rx.has_message());
     }
 
-    fn test_duplicate_ignored<R: ReceiverBackend>() {
+    fn test_duplicate_ignored<R: Reassembler>() {
         let mut rx = R::new();
         rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[1])
             .unwrap();
@@ -420,7 +407,7 @@ mod tests {
         assert!(!rx.has_message());
     }
 
-    fn test_progress_timeout_skips_gap<R: ReceiverBackend>() {
+    fn test_progress_timeout_skips_gap<R: Reassembler>() {
         let mut rx = R::new();
         rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[1])
             .unwrap();
@@ -434,7 +421,7 @@ mod tests {
         consume_and_compare(&mut rx, &[3]);
     }
 
-    fn test_no_progress_timeout_in_reliable_mode<R: ReceiverBackend>() {
+    fn test_no_progress_timeout_in_reliable_mode<R: Reassembler>() {
         let mut rx = R::new();
         let mut ack = AckState::new(&make_config(), test_remote_address());
         rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[1])
@@ -447,7 +434,7 @@ mod tests {
         assert!(!matches!(r.progress_timer, Some(TimerAction::Start { .. })));
     }
 
-    fn test_progress_timer_resets_on_progress<R: ReceiverBackend>() {
+    fn test_progress_timer_resets_on_progress<R: Reassembler>() {
         let mut rx = R::new();
         let mut ack = AckState::new(&make_progress_config(50), test_remote_address());
         let o1 = rx
@@ -470,7 +457,7 @@ mod tests {
         assert!(!resumed.has_gap);
     }
 
-    fn test_completed_message_backpressure<R: ReceiverBackend>() {
+    fn test_completed_message_backpressure<R: Reassembler>() {
         let mut rx = R::new();
 
         rx.handle_data(SequenceCount::from(1), SequenceFlag::Unsegmented, &[2])
@@ -483,7 +470,7 @@ mod tests {
         consume_and_compare(&mut rx, &[2]);
     }
 
-    fn test_in_order_message_waits_for_consumption<R: ReceiverBackend>() {
+    fn test_in_order_message_waits_for_consumption<R: Reassembler>() {
         let mut rx = R::new();
         let mut ack = AckState::new(&make_config(), test_remote_address());
 
@@ -510,7 +497,7 @@ mod tests {
 
     // ── Segmented tests (Packed + Fast only — Lite tiles at MTU boundaries) ──
 
-    fn test_segmented_message<R: ReceiverBackend>() {
+    fn test_segmented_message<R: Reassembler>() {
         let mut rx = R::new();
         rx.handle_data(SequenceCount::from(0), SequenceFlag::First, &[1, 2, 3])
             .unwrap();
@@ -528,7 +515,7 @@ mod tests {
         consume_and_compare(&mut rx, &[1, 2, 3, 4, 5, 6, 7, 8]);
     }
 
-    fn test_progress_timeout_discards_partial<R: ReceiverBackend>() {
+    fn test_progress_timeout_discards_partial<R: Reassembler>() {
         let mut rx = R::new();
         rx.handle_data(SequenceCount::from(0), SequenceFlag::First, &[1, 2, 3])
             .unwrap();
@@ -546,7 +533,7 @@ mod tests {
         consume_and_compare(&mut rx, &[20, 21]);
     }
 
-    fn test_segmented_message_waits_for_previous_consumption<R: ReceiverBackend>() {
+    fn test_segmented_message_waits_for_previous_consumption<R: Reassembler>() {
         let mut rx = R::new();
 
         rx.handle_data(SequenceCount::from(1), SequenceFlag::First, &[2, 3])
@@ -563,7 +550,7 @@ mod tests {
 
     // ── Test instantiation ──
 
-    macro_rules! backend_tests {
+    macro_rules! reassembler_tests {
         ($mod_name:ident, $ty:ty) => {
             mod $mod_name {
                 use super::*;
@@ -615,25 +602,25 @@ mod tests {
         };
     }
 
-    backend_tests!(packed, PackedReceiver<8, 512, 4096, 8192>);
-    backend_tests!(fast, FastReceiver<8, 512, 8192, 8>);
-    backend_tests!(lite, LiteReceiver<4096, 8, 512>);
+    reassembler_tests!(packed, PackedReassembler<8, 512, 4096, 8192>);
+    reassembler_tests!(fast, FastReassembler<8, 512, 8192, 8>);
+    reassembler_tests!(lite, LiteReassembler<4096, 8, 512>);
 
-    // Segmented reassembly tests — not applicable to LiteReceiver
+    // Segmented reassembly tests — not applicable to LiteReassembler
     mod packed_segmented {
         use super::*;
         #[test]
         fn segmented_message() {
-            test_segmented_message::<PackedReceiver<8, 512, 4096, 8192>>()
+            test_segmented_message::<PackedReassembler<8, 512, 4096, 8192>>()
         }
         #[test]
         fn progress_timeout_discards_partial() {
-            test_progress_timeout_discards_partial::<PackedReceiver<8, 512, 4096, 8192>>()
+            test_progress_timeout_discards_partial::<PackedReassembler<8, 512, 4096, 8192>>()
         }
         #[test]
         fn later_segmented_message_is_retained() {
             test_segmented_message_waits_for_previous_consumption::<
-                PackedReceiver<8, 512, 4096, 8192>,
+                PackedReassembler<8, 512, 4096, 8192>,
             >()
         }
     }
@@ -641,31 +628,32 @@ mod tests {
         use super::*;
         #[test]
         fn segmented_message() {
-            test_segmented_message::<FastReceiver<8, 512, 8192, 8>>()
+            test_segmented_message::<FastReassembler<8, 512, 8192, 8>>()
         }
         #[test]
         fn progress_timeout_discards_partial() {
-            test_progress_timeout_discards_partial::<FastReceiver<8, 512, 8192, 8>>()
+            test_progress_timeout_discards_partial::<FastReassembler<8, 512, 8192, 8>>()
         }
         #[test]
         fn later_segmented_message_is_retained() {
-            test_segmented_message_waits_for_previous_consumption::<FastReceiver<8, 512, 8192, 8>>()
+            test_segmented_message_waits_for_previous_consumption::<FastReassembler<8, 512, 8192, 8>>(
+            )
         }
     }
 
-    // ── Backend-specific standalone tests ──
+    // ── Reassembler-specific standalone tests ──
 
     #[test]
-    fn test_receiver_machine_alias() {
-        let mut rx: ReceiverMachine<8, 512, 4096, 8192> = ReceiverMachine::new();
+    fn packed_reassembler_receives_message() {
+        let mut rx: PackedReassembler<8, 512, 4096, 8192> = PackedReassembler::new();
         rx.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[42])
             .unwrap();
         consume_and_compare(&mut rx, &[42]);
     }
 
     #[test]
-    fn fast_receiver_seq_wraparound() {
-        let mut rx: FastReceiver<8, 512, 8192, 8> = FastReceiver::new();
+    fn fast_reassembler_seq_wraparound() {
+        let mut rx: FastReassembler<8, 512, 8192, 8> = FastReassembler::new();
         let mut ack_state = AckState::new(&make_config(), test_remote_address());
 
         for i in 0..SequenceCount::MAX {
@@ -705,8 +693,8 @@ mod tests {
     }
 
     #[test]
-    fn packed_receiver_slab_reset() {
-        let mut rx: PackedReceiver<8, 64, 512, 8192> = PackedReceiver::new();
+    fn packed_reassembler_slab_reset() {
+        let mut rx: PackedReassembler<8, 64, 512, 8192> = PackedReassembler::new();
 
         let big = [0xAA; 60];
         rx.handle_data(SequenceCount::from(1), SequenceFlag::Unsegmented, &big)
@@ -724,8 +712,8 @@ mod tests {
     }
 
     #[test]
-    fn packed_receiver_retains_out_of_order_payload_across_later_gap() {
-        let mut rx: PackedReceiver<4, 4, 16, 16> = PackedReceiver::new();
+    fn packed_reassembler_retains_out_of_order_payload_across_later_gap() {
+        let mut rx: PackedReassembler<4, 4, 16, 16> = PackedReassembler::new();
         let mut ack_state = AckState::new(&make_config(), test_remote_address());
 
         let outcome = rx
@@ -748,8 +736,8 @@ mod tests {
     }
 
     #[test]
-    fn packed_receiver_rejects_packet_larger_than_configured_payload() {
-        let mut receiver: PackedReceiver<4, 4, 4, 16> = PackedReceiver::new();
+    fn packed_reassembler_rejects_packet_larger_than_configured_payload() {
+        let mut receiver: PackedReassembler<4, 4, 4, 16> = PackedReassembler::new();
         assert_eq!(
             receiver.handle_data(SequenceCount::from(0), SequenceFlag::Unsegmented, &[0; 5]),
             Err(ReceiverError::PacketTooLarge)
@@ -757,8 +745,8 @@ mod tests {
     }
 
     #[test]
-    fn dumb_receiver_discards_out_of_order_packet_until_retransmission() {
-        let mut receiver: DumbReceiver<4, 16> = DumbReceiver::new();
+    fn dumb_reassembler_discards_out_of_order_packet_until_retransmission() {
+        let mut receiver: DumbReassembler<4, 16> = DumbReassembler::new();
         let mut ack_state = AckState::new(&make_config(), test_remote_address());
 
         let discarded = receiver
@@ -781,8 +769,8 @@ mod tests {
     }
 
     #[test]
-    fn fast_receiver_slots_can_be_smaller_than_receive_window() {
-        let mut receiver: FastReceiver<4, 4, 16, 1> = FastReceiver::new();
+    fn fast_reassembler_slots_can_be_smaller_than_receive_window() {
+        let mut receiver: FastReassembler<4, 4, 16, 1> = FastReassembler::new();
         let mut ack_state = AckState::new(&make_config(), test_remote_address());
 
         let retained = receiver
@@ -816,8 +804,8 @@ mod tests {
     }
 
     #[test]
-    fn packed_receiver_retransmits_when_temporary_storage_is_full() {
-        let mut receiver: PackedReceiver<4, 4, 4, 16> = PackedReceiver::new();
+    fn packed_reassembler_retransmits_when_temporary_storage_is_full() {
+        let mut receiver: PackedReassembler<4, 4, 4, 16> = PackedReassembler::new();
         let mut ack_state = AckState::new(&make_config(), test_remote_address());
 
         let retained = receiver
@@ -851,8 +839,8 @@ mod tests {
     }
 
     #[test]
-    fn packed_receiver_reclaims_partially_drained_storage() {
-        let mut receiver: PackedReceiver<5, 3, 6, 32> = PackedReceiver::new();
+    fn packed_reassembler_reclaims_partially_drained_storage() {
+        let mut receiver: PackedReassembler<5, 3, 6, 32> = PackedReassembler::new();
 
         receiver
             .handle_data(SequenceCount::from(1), SequenceFlag::Continuation, b"BBB")
@@ -875,9 +863,9 @@ mod tests {
     }
 
     #[test]
-    fn lite_receiver_advances_beyond_one_window() {
+    fn lite_reassembler_advances_beyond_one_window() {
         const MTU: usize = 4;
-        let mut rx: LiteReceiver<32, 4, MTU> = LiteReceiver::new();
+        let mut rx: LiteReassembler<32, 4, MTU> = LiteReassembler::new();
 
         rx.handle_data(SequenceCount::from(0), SequenceFlag::First, b"AAAA")
             .unwrap();
@@ -925,7 +913,7 @@ mod tests {
             sender.mark_transmitted(SequenceCount::from(seq));
         }
 
-        let mut receiver: PackedReceiver<16, 4, 64, 64> = PackedReceiver::new();
+        let mut receiver: PackedReassembler<16, 4, 64, 64> = PackedReassembler::new();
         let mut ack_state = AckState::new(&make_config(), test_remote_address());
         let mut latest_ack = None;
 

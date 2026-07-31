@@ -5,12 +5,12 @@ use heapless::Vec;
 use super::super::super::assert_valid_window_size;
 use super::super::DataOutcome;
 use super::super::GapOutcome;
-use super::super::ReceiverBackend;
+use super::super::Reassembler;
 use super::super::ReceiverError;
 use super::super::base::ReceiverBase;
 use super::super::utils::SlotMap;
 
-/// Fastest backend — O(1) insert and O(1) delivery.
+/// Fastest reassembler — O(1) insert and O(1) delivery.
 ///
 /// Use when CPU budget is tight and you can afford the extra
 /// memory: both buffering an out-of-order segment and delivering
@@ -25,8 +25,12 @@ use super::super::utils::SlotMap;
 /// * `MTU` — maximum segment payload size
 /// * `REASM` — reassembly buffer size
 /// * `SLOTS` — number of out-of-order packet slots
-pub struct FastReceiver<const WIN: usize, const MTU: usize, const REASM: usize, const SLOTS: usize>
-{
+pub struct FastReassembler<
+    const WIN: usize,
+    const MTU: usize,
+    const REASM: usize,
+    const SLOTS: usize,
+> {
     /// Sequence tracking state.
     base: ReceiverBase,
     /// Maps sequence positions in the receive window to storage slots.
@@ -47,15 +51,15 @@ pub struct FastReceiver<const WIN: usize, const MTU: usize, const REASM: usize, 
     complete_message_len: Option<usize>,
 }
 
-impl<const WIN: usize, const MTU: usize, const REASM: usize, const SLOTS: usize> ReceiverBackend
-    for FastReceiver<WIN, MTU, REASM, SLOTS>
+impl<const WIN: usize, const MTU: usize, const REASM: usize, const SLOTS: usize> Reassembler
+    for FastReassembler<WIN, MTU, REASM, SLOTS>
 {
     fn new() -> Self {
         const { assert_valid_window_size::<WIN>() };
         const {
             assert!(
                 SLOTS <= WIN,
-                "FastReceiver cannot use more slots than its receive window"
+                "FastReassembler cannot use more slots than its receive window"
             )
         };
         let mut free_slots = Vec::new();
@@ -166,7 +170,7 @@ impl<const WIN: usize, const MTU: usize, const REASM: usize, const SLOTS: usize>
 }
 
 impl<const WIN: usize, const MTU: usize, const REASM: usize, const SLOTS: usize>
-    FastReceiver<WIN, MTU, REASM, SLOTS>
+    FastReassembler<WIN, MTU, REASM, SLOTS>
 {
     /// Maximum forward distance accepted for out-of-order packets.
     const MAX_AHEAD: u16 = WIN as u16;

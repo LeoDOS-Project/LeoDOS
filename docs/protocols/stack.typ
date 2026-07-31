@@ -233,7 +233,7 @@ from the retransmission buffer. When a timer expires without
 acknowledgment, it retransmits the unacknowledged packet. The
 retransmission timeout adapts to observed round-trip times.
 
-Three receiver backends trade off memory and performance:
+Three reassemblers trade off memory and performance:
 
 - *Fast*: Optimized for throughput. Uses more memory to allow
   rapid insertion and retrieval.
@@ -1307,7 +1307,7 @@ without going through the transport traits.
 
 ```rust
 SrsppSender<L: NetworkLayer, P: RtoPolicy>
-SrsppReceiver<L: NetworkLayer, R: ReceiverBackend>
+SrsppReceiver<L: NetworkLayer, R: Reassembler>
 ```
 
 Both have `pub async fn send()`/`recv()` but do not implement

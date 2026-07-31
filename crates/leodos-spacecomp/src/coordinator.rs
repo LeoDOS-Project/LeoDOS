@@ -27,7 +27,7 @@ use leodos_protocols::network::isl::torus::Point;
 use leodos_protocols::transport::srspp::api::cfs::{EndpointError, SrsppEndpoint};
 use leodos_protocols::transport::srspp::dtn::MessageStore;
 use leodos_protocols::transport::srspp::dtn::Reachable;
-use leodos_protocols::transport::srspp::machine::receiver::ReceiverBackend;
+use leodos_protocols::transport::srspp::machine::receiver::Reassembler;
 use zerocopy::IntoBytes;
 
 use crate::SpaceCompError;
@@ -73,7 +73,7 @@ impl AssignmentState {
 pub async fn send_message<
     S: MessageStore,
     R: Reachable,
-    Rb: ReceiverBackend,
+    Ra: Reassembler,
     const WIN: usize,
     const MTU: usize,
     const MAX_TX: usize,
@@ -81,7 +81,7 @@ pub async fn send_message<
     const MAX_LOCAL: usize,
     const LOCAL_BYTES: usize,
 >(
-    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Rb, WIN, MTU, MAX_TX, MAX_STREAMS>,
+    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Ra, WIN, MTU, MAX_TX, MAX_STREAMS>,
     local_addr: Address,
     local_messages: &RefCell<Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>>,
     target: Address,
@@ -110,7 +110,7 @@ pub async fn send_message<
 pub(crate) async fn start_next<
     S: MessageStore,
     R: Reachable,
-    Rb: ReceiverBackend,
+    Ra: Reassembler,
     const WIN: usize,
     const MTU: usize,
     const MAX_TX: usize,
@@ -119,7 +119,7 @@ pub(crate) async fn start_next<
     const LOCAL_BYTES: usize,
     const MAX_PENDING: usize,
 >(
-    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Rb, WIN, MTU, MAX_TX, MAX_STREAMS>,
+    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Ra, WIN, MTU, MAX_TX, MAX_STREAMS>,
     buf: &mut [u8],
     shell: Shell,
     local_point: Point,
@@ -165,7 +165,7 @@ pub(crate) async fn start_next<
 pub(crate) async fn start<
     S: MessageStore,
     R: Reachable,
-    Rb: ReceiverBackend,
+    Ra: Reassembler,
     const WIN: usize,
     const MTU: usize,
     const MAX_TX: usize,
@@ -173,7 +173,7 @@ pub(crate) async fn start<
     const MAX_LOCAL: usize,
     const LOCAL_BYTES: usize,
 >(
-    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Rb, WIN, MTU, MAX_TX, MAX_STREAMS>,
+    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Ra, WIN, MTU, MAX_TX, MAX_STREAMS>,
     buf: &mut [u8],
     shell: Shell,
     local_point: Point,
@@ -218,7 +218,7 @@ pub(crate) async fn start<
 async fn assign_mapper<
     S: MessageStore,
     R: Reachable,
-    Rb: ReceiverBackend,
+    Ra: Reassembler,
     const WIN: usize,
     const MTU: usize,
     const MAX_TX: usize,
@@ -226,7 +226,7 @@ async fn assign_mapper<
     const MAX_LOCAL: usize,
     const LOCAL_BYTES: usize,
 >(
-    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Rb, WIN, MTU, MAX_TX, MAX_STREAMS>,
+    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Ra, WIN, MTU, MAX_TX, MAX_STREAMS>,
     buf: &mut [u8],
     local_addr: Address,
     local_messages: &RefCell<Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>>,
@@ -270,7 +270,7 @@ async fn assign_mapper<
 async fn assign_collectors<
     S: MessageStore,
     R: Reachable,
-    Rb: ReceiverBackend,
+    Ra: Reassembler,
     const WIN: usize,
     const MTU: usize,
     const MAX_TX: usize,
@@ -278,7 +278,7 @@ async fn assign_collectors<
     const MAX_LOCAL: usize,
     const LOCAL_BYTES: usize,
 >(
-    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Rb, WIN, MTU, MAX_TX, MAX_STREAMS>,
+    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Ra, WIN, MTU, MAX_TX, MAX_STREAMS>,
     buf: &mut [u8],
     local_addr: Address,
     local_messages: &RefCell<Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>>,
@@ -316,7 +316,7 @@ async fn assign_collectors<
 pub async fn reducer_ready<
     S: MessageStore,
     R: Reachable,
-    Rb: ReceiverBackend,
+    Ra: Reassembler,
     const WIN: usize,
     const MTU: usize,
     const MAX_TX: usize,
@@ -324,7 +324,7 @@ pub async fn reducer_ready<
     const MAX_LOCAL: usize,
     const LOCAL_BYTES: usize,
 >(
-    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Rb, WIN, MTU, MAX_TX, MAX_STREAMS>,
+    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Ra, WIN, MTU, MAX_TX, MAX_STREAMS>,
     buf: &mut [u8],
     local_addr: Address,
     source: Address,
@@ -360,7 +360,7 @@ pub async fn reducer_ready<
 pub async fn mapper_ready<
     S: MessageStore,
     R: Reachable,
-    Rb: ReceiverBackend,
+    Ra: Reassembler,
     const WIN: usize,
     const MTU: usize,
     const MAX_TX: usize,
@@ -368,7 +368,7 @@ pub async fn mapper_ready<
     const MAX_LOCAL: usize,
     const LOCAL_BYTES: usize,
 >(
-    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Rb, WIN, MTU, MAX_TX, MAX_STREAMS>,
+    endpoint: &SrsppEndpoint<'_, CfsError, MemPool, S, R, Ra, WIN, MTU, MAX_TX, MAX_STREAMS>,
     buf: &mut [u8],
     local_addr: Address,
     source: Address,

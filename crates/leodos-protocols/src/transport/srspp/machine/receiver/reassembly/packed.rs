@@ -4,7 +4,7 @@ use crate::network::spp::SequenceFlag;
 use super::super::super::assert_valid_window_size;
 use super::super::DataOutcome;
 use super::super::GapOutcome;
-use super::super::ReceiverBackend;
+use super::super::Reassembler;
 use super::super::ReceiverError;
 use super::super::base::ReceiverBase;
 use super::super::utils::Bitset;
@@ -21,7 +21,7 @@ struct SlotMeta {
     flags: SequenceFlag,
 }
 
-/// Packed backend — efficient when payloads are small.
+/// Reassembler that stores out-of-order payloads contiguously.
 ///
 /// Use when segments are typically much smaller than the MTU:
 /// out-of-order payloads are bump-allocated at their actual
@@ -36,7 +36,7 @@ struct SlotMeta {
 /// * `MAX_PAYLOAD` — maximum payload size of one packet
 /// * `BUF` — bump slab capacity in bytes
 /// * `REASM` — reassembly buffer size
-pub struct PackedReceiver<
+pub struct PackedReassembler<
     const WIN: usize,
     const MAX_PAYLOAD: usize,
     const BUF: usize,
@@ -60,8 +60,8 @@ pub struct PackedReceiver<
     complete_message_len: Option<usize>,
 }
 
-impl<const WIN: usize, const MAX_PAYLOAD: usize, const BUF: usize, const REASM: usize>
-    ReceiverBackend for PackedReceiver<WIN, MAX_PAYLOAD, BUF, REASM>
+impl<const WIN: usize, const MAX_PAYLOAD: usize, const BUF: usize, const REASM: usize> Reassembler
+    for PackedReassembler<WIN, MAX_PAYLOAD, BUF, REASM>
 {
     fn new() -> Self {
         const { assert_valid_window_size::<WIN>() };
@@ -168,7 +168,7 @@ impl<const WIN: usize, const MAX_PAYLOAD: usize, const BUF: usize, const REASM: 
 }
 
 impl<const WIN: usize, const MAX_PAYLOAD: usize, const BUF: usize, const REASM: usize>
-    PackedReceiver<WIN, MAX_PAYLOAD, BUF, REASM>
+    PackedReassembler<WIN, MAX_PAYLOAD, BUF, REASM>
 {
     /// Maximum forward distance accepted for out-of-order packets.
     const MAX_AHEAD: u16 = WIN as u16;

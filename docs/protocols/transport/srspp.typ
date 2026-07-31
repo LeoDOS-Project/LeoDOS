@@ -569,26 +569,26 @@ sees an ACK covering the EOS sequence number.
 
 The receiver is split into three layers:
 
-+ *Backend* (`ReceiverBackend` trait) — buffering and delivery
++ *Reassembler* (`Reassembler` trait) — buffering and delivery
   only. Takes a packet, buffers or delivers it, returns a
   `DataOutcome { progressed, has_gap }`. Gap-skipping returns
   `GapOutcome { has_gap }`. No config, no ACK logic, no timers.
 
-+ *Sequence tracker* (`ReceiverBase`) — owned by the backend.
++ *Sequence tracker* (`ReceiverBase`) — owned by the reassembler.
   Tracks `expected_seq` and a `recv_bitmap` for duplicate
-  detection. The backend calls `advance()`, `record_ooo()`, etc.
+  detection. The reassembler calls `advance()`, `record_ooo()`, etc.
 
 + *ACK state* (`AckState`) — owned by the driver, per stream.
-  Takes a `DataOutcome` or `GapOutcome` plus the backend's
+  Takes a `DataOutcome` or `GapOutcome` plus the reassembler's
   current `expected_seq` and `recv_bitmap`, produces a
   `HandleResult` with optional ACK info and timer actions.
 
-Three backends are implemented. `PackedReceiver` (Option C) is
-the default (`ReceiverMachine` type alias).
+Three reassemblers are compared below. `PackedReassembler` (Option C) is
+the default.
 
 == Primitives
 
-All backends use `Vec<T, N>` — a fixed-capacity, stack-allocated
+All reassemblers use `Vec<T, N>` — a fixed-capacity, stack-allocated
 vector — and decompose into five building blocks:
 
 #table(
@@ -604,9 +604,9 @@ vector — and decompose into five building blocks:
     text(weight: "bold")[GapTracker],
     text(weight: "bold")[Queue],
   ),
-  [A: `FastReceiver`], [x], [x], [], [], [],
-  [B: `LiteReceiver`], [], [], [], [x], [],
-  [C: `PackedReceiver`], [x], [], [x], [], [],
+  [A: `FastReassembler`], [x], [x], [], [], [],
+  [B: `LiteReassembler`], [], [], [], [x], [],
+  [C: `PackedReassembler`], [x], [], [x], [], [],
 )
 
 - *Bitset* — fixed-size bit array for slot occupancy tracking.
@@ -614,13 +614,13 @@ vector — and decompose into five building blocks:
 - *BumpSlab* — append-only byte arena, reset on delivery.
 - *GapTracker* — sorted non-overlapping interval set for byte-range tracking.
 
-== Option A: Indexed Slots (`FastReceiver`)
+== Option A: Indexed Slots (`FastReassembler`)
 
 Fixed-size slots indexed by `seq % WIN`. Each slot holds one
 MTU-sized payload. O(1) insert, O(1) delivery.
 
 ```rust
-struct FastReceiver<const WIN: usize, const MTU: usize, ...> {
+struct FastReassembler<const WIN: usize, const MTU: usize, ...> {
     base: ReceiverBase,
     occupied: Bitset<WIN>,
     slots: SlotMap<WIN, MTU>,
@@ -631,7 +631,7 @@ struct FastReceiver<const WIN: usize, const MTU: usize, ...> {
 
 Static memory: `WIN × MTU` (reorder) + `REASM` (reassembly).
 
-== Option B: Gap-Tracked Contiguous Buffer (`LiteReceiver`)
+== Option B: Gap-Tracked Contiguous Buffer (`LiteReassembler`)
 
 A single buffer where segments are placed at their final byte
 offset (`(seq − base_seq) × MTU`). A sorted interval list tracks
@@ -639,7 +639,7 @@ missing byte ranges. Lowest memory: reorder and reassembly share
 one buffer.
 
 ```rust
-struct LiteReceiver<const REASM: usize, const WIN: usize, const MTU: usize> {
+struct LiteReassembler<const REASM: usize, const WIN: usize, const MTU: usize> {
     base: ReceiverBase,
     message_buf: [u8; REASM],
     gaps: GapTracker<WIN>,
@@ -650,14 +650,14 @@ struct LiteReceiver<const REASM: usize, const WIN: usize, const MTU: usize> {
 Delivery is deferred via `pending_shift` to avoid unnecessary
 buffer shifts. Static memory: `REASM` only.
 
-== Option C: Indexed Slab (`PackedReceiver`)
+== Option C: Indexed Slab (`PackedReassembler`)
 
 Slots indexed by `seq % WIN` (like A) backed by an append-only
 slab instead of fixed MTU-sized arrays. No padding waste. Default
-backend (`ReceiverMachine` alias).
+reassembler.
 
 ```rust
-struct PackedReceiver<const WIN: usize, const BUF: usize, const REASM: usize> {
+struct PackedReassembler<const WIN: usize, const BUF: usize, const REASM: usize> {
     base: ReceiverBase,
     occupied: Bitset<WIN>,
     slot_meta: [SlotMeta; WIN],
@@ -668,7 +668,7 @@ struct PackedReceiver<const WIN: usize, const BUF: usize, const REASM: usize> {
 
 Static memory: `BUF` (reorder slab) + `REASM` (reassembly).
 
-== Backend Comparison
+== Reassembler Comparison
 
 #table(
   columns: (1.5fr, 1fr, 1fr, 1fr),

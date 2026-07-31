@@ -796,7 +796,7 @@
         #v(4pt)
         - *Handle/Driver split:* app API and I/O loop run as independent tasks
         #v(4pt)
-        - *Return-value model:* receiver backend returns outcomes; driver interprets them via ACK state
+        - *Return-value model:* reassembler returns outcomes; driver interprets them via ACK state
         #v(4pt)
         - *`no_std` compatible:* zero heap, runs on bare-metal flight hardware
         #v(4pt)
@@ -914,7 +914,7 @@
         *Segmentation:* messages exceeding MTU are split using SPP sequence flags (First / Continuation / Last).
       ],
       [
-        *Receiver* — `ReceiverMachine<WIN, BUF, REASM>`
+        *Reassembler* — `PackedReassembler<WIN, BUF, REASM>`
         #v(3pt)
         #table(
           columns: (1.2fr, 1.5fr),

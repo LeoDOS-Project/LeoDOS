@@ -1,4 +1,4 @@
-//! Four backends behind the same [`ReceiverBackend`] trait:
+//! Four implementations of the [`Reassembler`] trait:
 //!
 //! |                 | Dumb  | Fast             | Lite           | Packed      |
 //! | --------------- | ----- | ---------------- | -------------- | ----------- |
@@ -7,12 +7,11 @@
 //! | Per-segment use | None  | MTU (fixed)      | MTU (fixed)    | payload len |
 //! | Static memory   | REASM | SLOTS×MTU+REASM | REASM          | BUF+REASM   |
 //!
-//! [`ReceiverMachine`] is a type alias for [`PackedReceiver`].
 /// Reassembles in-order packets without retaining out-of-order packets.
 pub mod dumb;
-/// Fastest backend — O(1) insert and delivery.
+/// Fastest reassembler — O(1) insert and delivery.
 pub mod fast;
-/// Half-memory backend — single shared buffer.
+/// Reassembler that uses one shared buffer.
 pub mod lite;
-/// Packed backend — efficient for small payloads.
+/// Reassembler that stores out-of-order payloads contiguously.
 pub mod packed;

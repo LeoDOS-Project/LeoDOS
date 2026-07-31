@@ -8,8 +8,8 @@ use leodos_protocols::network::spp::SequenceCount;
 use leodos_protocols::network::spp::SequenceFlag;
 use leodos_protocols::network::{NetworkRead, NetworkWrite};
 use leodos_protocols::transport::srspp::api::tokio::SrsppReceiver;
+use leodos_protocols::transport::srspp::machine::receiver::PackedReassembler;
 use leodos_protocols::transport::srspp::machine::receiver::ReceiverConfig;
-use leodos_protocols::transport::srspp::machine::receiver::ReceiverMachine;
 use leodos_protocols::transport::srspp::packet::SrsppDataPacket;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -89,7 +89,7 @@ async fn receiver_returns_ack_to_the_sender_of_the_first_packet() {
         .build();
     let mut receiver: SrsppReceiver<
         _,
-        ReceiverMachine<
+        PackedReassembler<
             WINDOW_SIZE,
             MAXIMUM_PACKET_SIZE,
             RECEIVE_BUFFER_SIZE,

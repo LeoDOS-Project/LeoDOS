@@ -1818,7 +1818,7 @@ arrived from another satellite or was transferred in memory.
 \subsection{SRSPP Protocol Implementation}
 
 LeoDOS implements SRSPP using the \code{SrsppEndpoint} and
-\code{SenderMachine} structs and the \code{ReceiverBackend}
+\code{SenderMachine} structs and the \code{Reassembler}
 trait.\footnote{\githubdir{crates/leodos-protocols/src/transport/srspp/}}
 
 \code{SrsppEndpoint} contains the SRSPP state belonging to one satellite or
@@ -1839,11 +1839,11 @@ window and sequence count. Calling \code{EndpointSender::send} divides a
 message into segments and supplies each segment to this state machine. The
 machine retains unacknowledged data and produces \code{SenderActions} for
 packets that must be sent. Each sender slot stores one \code{SenderMachine},
-its pending actions, and its retransmission timers. The receive side is generic
-over the \code{ReceiverBackend} trait. The default \code{ReceiverMachine} is
-an alias for \code{PackedReceiver}, the packed reassembler described in
-Section~\ref{sec:srspp-reassembly}. Another implementation of
-\code{ReceiverBackend} selects a different reassembler.
+its pending actions, and its retransmission timers. Received packet payloads
+are stored and reassembled by a type that implements the \code{Reassembler}
+trait. \code{PackedReassembler} is used by default and implements the Packed
+Reassembler described in Section~\ref{sec:srspp-reassembly}. Using another
+implementation changes how out-of-order packets are stored and reassembled.
 
 Network communication is performed by the SRSPP driver, implemented by
 \code{SrsppEndpoint::run}. \code{SpaceCompNode} passes its

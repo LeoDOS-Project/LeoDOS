@@ -36,8 +36,8 @@ use leodos_protocols::transport::srspp::api::cfs::RecvKind;
 use leodos_protocols::transport::srspp::api::cfs::SrsppEndpoint;
 use leodos_protocols::transport::srspp::dtn::AlwaysReachable;
 use leodos_protocols::transport::srspp::dtn::NoStore;
+use leodos_protocols::transport::srspp::machine::receiver::PackedReassembler;
 use leodos_protocols::transport::srspp::machine::receiver::ReceiverConfig;
-use leodos_protocols::transport::srspp::machine::receiver::ReceiverMachine;
 use leodos_protocols::transport::srspp::machine::sender::SenderConfig;
 use leodos_protocols::transport::srspp::packet::SrsppDataPacket;
 use leodos_protocols::transport::srspp::rto::FixedRto;
@@ -241,7 +241,7 @@ fn receiver_config(local: Address) -> ReceiverConfig {
 }
 
 // Tests run on cargo's default test-thread stack (~2 MB on Linux). The
-// ReceiverMachine carries its reassembly + message buffers inline as
+// PackedReassembler carries its reassembly + message buffers inline as
 // `[u8; N]`, so generous defaults like 4 KB / 8 KB × MAX_STREAMS would
 // overflow the stack once two endpoints sit there. Tiny buffers are
 // fine for these tests — payloads are dozens of bytes at most.
@@ -254,7 +254,7 @@ type TestEndpoint<'pool> = SrsppEndpoint<
     HeapBufferPool,
     NoStore,
     AlwaysReachable,
-    ReceiverMachine<WIN, MTU, TEST_REORDER_BUF, TEST_REASM>,
+    PackedReassembler<WIN, MTU, TEST_REORDER_BUF, TEST_REASM>,
     WIN,
     MTU,
     MAX_TX,

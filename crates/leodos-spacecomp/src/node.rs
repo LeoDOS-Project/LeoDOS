@@ -51,8 +51,8 @@ use leodos_protocols::transport::srspp::dtn::AlwaysReachable;
 use leodos_protocols::transport::srspp::dtn::MessageStore;
 use leodos_protocols::transport::srspp::dtn::NoStore;
 use leodos_protocols::transport::srspp::dtn::Reachable;
+use leodos_protocols::transport::srspp::machine::receiver::PackedReassembler;
 use leodos_protocols::transport::srspp::machine::receiver::ReceiverConfig;
-use leodos_protocols::transport::srspp::machine::receiver::ReceiverMachine;
 use leodos_protocols::transport::srspp::machine::sender::SenderConfig;
 use leodos_protocols::transport::srspp::packet::SrsppDataPacket;
 use leodos_protocols::transport::srspp::rto::FixedRto;
@@ -69,7 +69,7 @@ pub type Mailbox<
     const BUF: usize = 4096,
     const RX_BUF: usize = 8192,
     const MAX_STREAMS: usize = 4,
-> = EndpointMailbox<'a, CfsError, ReceiverMachine<WIN, MAX_PAYLOAD, BUF, RX_BUF>, MAX_STREAMS>;
+> = EndpointMailbox<'a, CfsError, PackedReassembler<WIN, MAX_PAYLOAD, BUF, RX_BUF>, MAX_STREAMS>;
 
 /// Sender handle alias used by SpaceCoMP role functions.
 pub type Sender<
@@ -460,7 +460,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             MemPool,
             S,
             R,
-            ReceiverMachine<WIN, MTU, REORDER_BUF, REASSEMBLY_BUF>,
+            PackedReassembler<WIN, MTU, REORDER_BUF, REASSEMBLY_BUF>,
             WIN,
             MTU,
             MAX_TX,

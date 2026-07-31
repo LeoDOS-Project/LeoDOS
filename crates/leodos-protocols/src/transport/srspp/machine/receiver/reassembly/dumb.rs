@@ -3,7 +3,7 @@ use crate::network::spp::SequenceFlag;
 
 use super::super::DataOutcome;
 use super::super::GapOutcome;
-use super::super::ReceiverBackend;
+use super::super::Reassembler;
 use super::super::ReceiverError;
 use super::super::base::ReceiverBase;
 
@@ -11,7 +11,7 @@ use super::super::base::ReceiverBase;
 ///
 /// * `MAX_PAYLOAD` — maximum payload size of one packet
 /// * `REASM` — reassembly buffer size
-pub struct DumbReceiver<const MAX_PAYLOAD: usize, const REASM: usize> {
+pub struct DumbReassembler<const MAX_PAYLOAD: usize, const REASM: usize> {
     base: ReceiverBase,
     reassembly: [u8; REASM],
     reassembly_len: usize,
@@ -20,8 +20,8 @@ pub struct DumbReceiver<const MAX_PAYLOAD: usize, const REASM: usize> {
     gap_seen: bool,
 }
 
-impl<const MAX_PAYLOAD: usize, const REASM: usize> ReceiverBackend
-    for DumbReceiver<MAX_PAYLOAD, REASM>
+impl<const MAX_PAYLOAD: usize, const REASM: usize> Reassembler
+    for DumbReassembler<MAX_PAYLOAD, REASM>
 {
     fn new() -> Self {
         Self {
@@ -117,7 +117,7 @@ impl<const MAX_PAYLOAD: usize, const REASM: usize> ReceiverBackend
     }
 }
 
-impl<const MAX_PAYLOAD: usize, const REASM: usize> DumbReceiver<MAX_PAYLOAD, REASM> {
+impl<const MAX_PAYLOAD: usize, const REASM: usize> DumbReassembler<MAX_PAYLOAD, REASM> {
     fn deliver_packet(&mut self, flags: SequenceFlag, payload: &[u8]) -> Result<(), ReceiverError> {
         match flags {
             SequenceFlag::Unsegmented => {
