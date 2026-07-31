@@ -1645,6 +1645,9 @@ to 256 additional submitted jobs.
 reserves an 8192-byte buffer to reassemble data for each connection.
 \item SRSPP supports up to four outgoing connections at the same time. It
 reserves a 4096-byte buffer from the \code{BufferPool} for each connection.
+\item SRSPP remembers connection identifiers used by up to 64 remote
+satellites or ground stations so delayed packets are not assigned to a later
+connection.
 \end{enumerate}
 
 \subsubsection{Flight Apps}

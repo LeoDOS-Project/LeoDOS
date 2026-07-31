@@ -19,8 +19,6 @@ pub struct SpaceCompConfig {
     pub apid: Apid,
     /// Retransmission timeout in milliseconds.
     pub rto_ms: u32,
-    /// Minimum time before an SRSPP connection ID may be reused.
-    pub connection_reuse_delay_ms: u32,
     /// cFS topic ID for sending to the router.
     pub router_send_topic: u16,
     /// cFS topic ID for receiving from the router.

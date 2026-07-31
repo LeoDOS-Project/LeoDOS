@@ -252,7 +252,6 @@ fn config_builds_torus_and_shell() {
         .inclination_deg(53.0)
         .apid(Apid::new(0x42).unwrap())
         .rto_ms(250)
-        .connection_reuse_delay_ms(60_000)
         .router_send_topic(0x1801)
         .router_recv_topic(0x1802)
         .build();

@@ -69,7 +69,14 @@ pub type Mailbox<
     const BUF: usize = 4096,
     const RX_BUF: usize = 8192,
     const MAX_STREAMS: usize = 4,
-> = EndpointMailbox<'a, CfsError, PackedReassembler<WIN, MAX_PAYLOAD, BUF, RX_BUF>, MAX_STREAMS>;
+    const MAX_PEERS: usize = 64,
+> = EndpointMailbox<
+    'a,
+    CfsError,
+    PackedReassembler<WIN, MAX_PAYLOAD, BUF, RX_BUF>,
+    MAX_STREAMS,
+    MAX_PEERS,
+>;
 
 /// Sender handle alias used by SpaceCoMP role functions.
 pub type Sender<
@@ -97,6 +104,8 @@ pub mod default_limits {
     pub const OUTGOING_CONNECTIONS: usize = 4;
     /// Concurrent incoming SRSPP connections.
     pub const INCOMING_CONNECTIONS: usize = 4;
+    /// Remote addresses whose SRSPP connection identifiers are remembered.
+    pub const CONNECTION_PEERS: usize = 64;
     /// Concurrent assignments of each role on one node.
     pub const JOBS: usize = 4;
     /// Submitted jobs waiting for sequential assignment.
@@ -322,6 +331,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             { default_limits::REASSEMBLY_BYTES },
             { default_limits::OUTGOING_CONNECTIONS },
             { default_limits::INCOMING_CONNECTIONS },
+            { default_limits::CONNECTION_PEERS },
             { default_limits::JOBS },
             { default_limits::PENDING_JOBS },
             { default_limits::QUEUED_MESSAGES },
@@ -336,9 +346,10 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
     ///
     /// The const parameters configure the SRSPP window, packet size, sender
     /// storage, out-of-order storage, reassembly storage, outgoing connections,
-    /// and incoming connections, followed by SpaceCoMP role entries, submitted
-    /// jobs waiting for assignment, queued messages, message size, input
-    /// channels, role tasks, and bytes reserved for each role task.
+    /// incoming connections, and remote connection peers, followed by
+    /// SpaceCoMP role entries, submitted jobs waiting for assignment, queued
+    /// messages, message size, input channels, role tasks, and bytes reserved
+    /// for each role task.
     pub fn start_with_limits<
         A: SpaceComp,
         const WIN: usize,
@@ -348,6 +359,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
         const REASSEMBLY_BUF: usize,
         const MAX_TX: usize,
         const MAX_STREAMS: usize,
+        const MAX_PEERS: usize,
         const MAX_JOBS: usize,
         const MAX_PENDING_JOBS: usize,
         const MAX_MESSAGES: usize,
@@ -372,6 +384,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                     REASSEMBLY_BUF,
                     MAX_TX,
                     MAX_STREAMS,
+                    MAX_PEERS,
                     MAX_JOBS,
                     MAX_PENDING_JOBS,
                     MAX_MESSAGES,
@@ -397,6 +410,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
         const REASSEMBLY_BUF: usize,
         const MAX_TX: usize,
         const MAX_STREAMS: usize,
+        const MAX_PEERS: usize,
         const MAX_JOBS: usize,
         const MAX_PENDING_JOBS: usize,
         const MAX_MESSAGES: usize,
@@ -465,12 +479,12 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             MTU,
             MAX_TX,
             MAX_STREAMS,
+            MAX_PEERS,
         > = SrsppEndpoint::new(
             &pool,
             TX_BUF,
             sender_config,
             receiver_config,
-            config.connection_reuse_delay_ms,
             store,
             reachable,
         )?;

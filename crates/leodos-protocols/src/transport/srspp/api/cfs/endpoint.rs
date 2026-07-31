@@ -23,7 +23,7 @@ use core::future::poll_fn;
 use core::task::Poll;
 
 use futures::FutureExt;
-use heapless::Vec;
+use heapless::{LinearMap, Vec};
 use leodos_libcfs::cfe::duration::Duration;
 use leodos_libcfs::cfe::time::SysTime;
 
@@ -122,8 +122,6 @@ struct TxSlot<'pool, E, P: BufferPool + 'pool, const WIN: usize, const MTU: usiz
     state: SyncRefCell<SenderState<'pool, E, P, WIN, MTU>>,
 }
 
-const CONNECTION_ID_COUNT: usize = u8::MAX as usize + 1;
-
 /// Errors produced by [`SrsppEndpoint`] view constructors.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum EndpointError<E> {
@@ -145,9 +143,12 @@ pub enum EndpointError<E> {
     /// All sender slots are in use.
     #[error("no free tx slots")]
     NoTxSlots,
-    /// Every connection ID is active or waiting for its reuse delay.
+    /// Every connection ID for the selected receiver is active.
     #[error("no connection IDs available")]
     NoConnectionIds,
+    /// No capacity remains for tracking another remote peer.
+    #[error("no connection peer slots available")]
+    NoConnectionPeers,
     /// All receiver slots are in use.
     #[error("no free rx slots")]
     NoRxSlots,
@@ -156,8 +157,9 @@ pub enum EndpointError<E> {
 /// SRSPP link shared by composable per-peer views.
 ///
 /// See the [module docs](self) for the conflict rules. `MAX_TX`
-/// bounds concurrent senders, `MAX_STREAMS` bounds concurrent inbound
-/// sources (used by both mailbox and explicit receivers).
+/// bounds concurrent senders, `MAX_STREAMS` bounds concurrent incoming
+/// connections, and `MAX_PEERS` bounds the remote addresses whose connection
+/// identifiers are tracked.
 pub struct SrsppEndpoint<
     'pool,
     E,
@@ -169,16 +171,15 @@ pub struct SrsppEndpoint<
     const MTU: usize = 512,
     const MAX_TX: usize = 4,
     const MAX_STREAMS: usize = 4,
+    const MAX_PEERS: usize = 16,
 > {
     tx_slots: Vec<TxSlot<'pool, E, P, WIN, MTU>, MAX_TX>,
-    rx_state: SyncRefCell<MultiReceiverState<E, Ra, MAX_STREAMS>>,
+    rx_state: SyncRefCell<MultiReceiverState<E, Ra, MAX_STREAMS, MAX_PEERS>>,
     bound_sources: SyncRefCell<Vec<Address, MAX_STREAMS>>,
     mode: Cell<Mode>,
     shutdown: Cell<bool>,
     dtn: SyncRefCell<DtnContext<S, Re>>,
-    retired_connection_ids: SyncRefCell<[Option<SysTime>; CONNECTION_ID_COUNT]>,
-    last_now: Cell<Option<SysTime>>,
-    connection_reuse_delay: Duration,
+    next_connection_ids: SyncRefCell<LinearMap<Address, u8, MAX_PEERS>>,
     origin: Address,
 }
 
@@ -215,20 +216,19 @@ impl<
     const MTU: usize,
     const MAX_TX: usize,
     const MAX_STREAMS: usize,
-> SrsppEndpoint<'pool, E, P, S, Re, Ra, WIN, MTU, MAX_TX, MAX_STREAMS>
+    const MAX_PEERS: usize,
+> SrsppEndpoint<'pool, E, P, S, Re, Ra, WIN, MTU, MAX_TX, MAX_STREAMS, MAX_PEERS>
 {
     /// Constructs a new endpoint with `MAX_TX` pre-allocated sender slots.
     ///
     /// Each sender slot reserves `buf_size` bytes from `pool` for its
-    /// send buffer. The receive side allocates per-source state lazily
-    /// as packets arrive. `connection_reuse_delay` must be at least the
-    /// maximum time that an old packet may remain in transit.
+    /// send buffer. The receive side allocates per-connection state lazily as
+    /// packets arrive.
     pub fn new(
         pool: &'pool P,
         buf_size: usize,
         sender_config: SenderConfig,
         receiver_config: ReceiverConfig,
-        connection_reuse_delay_ms: u32,
         store: S,
         reachable: Re,
     ) -> Result<Self, P::Error> {
@@ -256,14 +256,13 @@ impl<
                 streams: heapless::LinearMap::new(),
                 ack_delay,
                 error: None,
+                connection_history: LinearMap::new(),
             }),
             bound_sources: SyncRefCell::new(Vec::new()),
             mode: Cell::new(Mode::None),
             shutdown: Cell::new(false),
             dtn: SyncRefCell::new(DtnContext { store, reachable }),
-            retired_connection_ids: SyncRefCell::new([None; CONNECTION_ID_COUNT]),
-            last_now: Cell::new(None),
-            connection_reuse_delay: Duration::from_millis(connection_reuse_delay_ms),
+            next_connection_ids: SyncRefCell::new(LinearMap::new()),
             origin,
         })
     }
@@ -293,7 +292,7 @@ impl<
         else {
             return Err(EndpointError::NoTxSlots);
         };
-        let connection_id = self.allocate_connection_id()?;
+        let connection_id = self.allocate_connection_id(target)?;
         reset_slot(slot);
         slot.release_requested.set(false);
         slot.binding.set(Some(TxBinding {
@@ -304,9 +303,6 @@ impl<
             state: &slot.state,
             slot_binding: &slot.binding,
             release_requested: &slot.release_requested,
-            retired_connection_ids: &self.retired_connection_ids,
-            last_now: &self.last_now,
-            connection_reuse_delay: self.connection_reuse_delay,
             dtn: &self.dtn,
             origin: self.origin,
             target,
@@ -321,7 +317,7 @@ impl<
     pub fn receiver(
         &self,
         source: Address,
-    ) -> Result<EndpointReceiver<'_, E, Ra, MAX_STREAMS>, EndpointError<E>> {
+    ) -> Result<EndpointReceiver<'_, E, Ra, MAX_STREAMS, MAX_PEERS>, EndpointError<E>> {
         if self.mode.get() == Mode::Mailbox {
             return Err(EndpointError::MailboxActive);
         }
@@ -348,7 +344,9 @@ impl<
     ///
     /// Errors if a mailbox already exists (rule 1) or any explicit
     /// receiver is active (rule 3).
-    pub fn mailbox(&self) -> Result<EndpointMailbox<'_, E, Ra, MAX_STREAMS>, EndpointError<E>> {
+    pub fn mailbox(
+        &self,
+    ) -> Result<EndpointMailbox<'_, E, Ra, MAX_STREAMS, MAX_PEERS>, EndpointError<E>> {
         match self.mode.get() {
             Mode::Mailbox => return Err(EndpointError::MailboxExists),
             Mode::Receivers => return Err(EndpointError::ReceiversActive),
@@ -385,9 +383,7 @@ impl<
         let mut ack_buffer = [0u8; ACK_BUFFER_SIZE];
 
         loop {
-            let now = clock.now();
-            self.last_now.set(Some(now));
-            self.retire_released_senders(now);
+            self.retire_released_senders();
 
             if let Some(e) = self.global_error() {
                 return Err(e);
@@ -500,7 +496,6 @@ impl<
         L: NetworkWrite<Error = E>,
         C: Clock,
     {
-        self.last_now.set(Some(clock.now()));
         let Ok(parsed) = SrsppPacket::parse(packet) else {
             return Ok(());
         };
@@ -515,15 +510,7 @@ impl<
                         return Ok(());
                     }
                 }
-                process_data(
-                    &self.rx_state,
-                    ack_buffer,
-                    packet,
-                    self.connection_reuse_delay,
-                    clock,
-                    link,
-                )
-                .await
+                process_data(&self.rx_state, ack_buffer, packet, clock, link).await
             }
             Ok(SrsppType::Ack) => {
                 let Ok(ack) = SrsppAckPacket::parse(packet) else {
@@ -573,41 +560,43 @@ impl<
         self.rx_state.with(|s| s.error.clone())
     }
 
-    fn allocate_connection_id(&self) -> Result<u8, EndpointError<E>> {
-        let now = self.last_now.get();
-        for raw in 0..CONNECTION_ID_COUNT {
-            let connection_id = raw as u8;
+    fn allocate_connection_id(&self, target: Address) -> Result<u8, EndpointError<E>> {
+        let next = self
+            .next_connection_ids
+            .with_mut(|ids| -> Result<u8, EndpointError<E>> {
+                if let Some(next) = ids.get(&target) {
+                    return Ok(*next);
+                }
+                ids.insert(target, 0)
+                    .map_err(|_| EndpointError::NoConnectionPeers)?;
+                Ok(0)
+            })?;
+
+        for offset in 0..=u8::MAX {
+            let connection_id = next.wrapping_add(offset);
             let active = self.tx_slots.iter().any(|slot| {
-                slot.binding
-                    .get()
-                    .is_some_and(|binding| binding.connection_id == connection_id)
+                slot.binding.get().is_some_and(|binding| {
+                    binding.target == target && binding.connection_id == connection_id
+                })
             });
             if active {
                 continue;
             }
 
-            let available = self.retired_connection_ids.with(|retired| {
-                retired[raw].is_none_or(|deadline| now.is_some_and(|time| time >= deadline))
+            self.next_connection_ids.with_mut(|ids| {
+                if let Some(next) = ids.get_mut(&target) {
+                    *next = connection_id.wrapping_add(1);
+                }
             });
-            if available {
-                self.retired_connection_ids.with_mut(|retired| {
-                    retired[raw] = None;
-                });
-                return Ok(connection_id);
-            }
+            return Ok(connection_id);
         }
         Err(EndpointError::NoConnectionIds)
     }
 
-    fn retire_released_senders(&self, now: SysTime) {
+    fn retire_released_senders(&self) {
         for slot in self.tx_slots.iter() {
             if slot.release_requested.get() {
-                retire_slot(
-                    slot,
-                    &self.retired_connection_ids,
-                    self.connection_reuse_delay,
-                    now,
-                );
+                retire_slot(slot);
             }
         }
     }
@@ -620,11 +609,7 @@ impl<
             .tx_slots
             .iter()
             .all(|slot| slot.binding.get().is_none() || slot.state.with(|s| s.machine.is_idle()));
-        let recv_done = self.rx_state.with(|s| {
-            s.streams
-                .iter()
-                .all(|(_, stream)| stream.eos_observed && !stream.machine.has_message())
-        });
+        let recv_done = self.rx_state.with(|s| s.streams.is_empty());
         senders_idle && recv_done
     }
 }
@@ -644,29 +629,16 @@ where
 
 fn retire_slot<'pool, E, P, const WIN: usize, const MTU: usize>(
     slot: &TxSlot<'pool, E, P, WIN, MTU>,
-    retired_connection_ids: &SyncRefCell<[Option<SysTime>; CONNECTION_ID_COUNT]>,
-    connection_reuse_delay: Duration,
-    now: SysTime,
 ) where
     P: BufferPool + 'pool,
 {
-    retire_sender_state(
-        &slot.state,
-        &slot.binding,
-        &slot.release_requested,
-        retired_connection_ids,
-        connection_reuse_delay,
-        now,
-    );
+    retire_sender_state(&slot.state, &slot.binding, &slot.release_requested);
 }
 
 fn retire_sender_state<'pool, E, P, const WIN: usize, const MTU: usize>(
     state: &SyncRefCell<SenderState<'pool, E, P, WIN, MTU>>,
     slot_binding: &Cell<Option<TxBinding>>,
     release_requested: &Cell<bool>,
-    retired_connection_ids: &SyncRefCell<[Option<SysTime>; CONNECTION_ID_COUNT]>,
-    connection_reuse_delay: Duration,
-    now: SysTime,
 ) where
     P: BufferPool + 'pool,
 {
@@ -675,14 +647,11 @@ fn retire_sender_state<'pool, E, P, const WIN: usize, const MTU: usize>(
     if !ready {
         return;
     }
-    let Some(binding) = slot_binding.get() else {
+    if slot_binding.get().is_none() {
         return;
-    };
+    }
 
     reset_sender_state(state);
-    retired_connection_ids.with_mut(|retired| {
-        retired[binding.connection_id as usize] = Some(now + SysTime::from(connection_reuse_delay));
-    });
     slot_binding.set(None);
     release_requested.set(false);
 }
@@ -718,9 +687,6 @@ pub struct EndpointSender<
     state: &'a SyncRefCell<SenderState<'pool, E, P, WIN, MTU>>,
     slot_binding: &'a Cell<Option<TxBinding>>,
     release_requested: &'a Cell<bool>,
-    retired_connection_ids: &'a SyncRefCell<[Option<SysTime>; CONNECTION_ID_COUNT]>,
-    last_now: &'a Cell<Option<SysTime>>,
-    connection_reuse_delay: Duration,
     dtn: &'a SyncRefCell<DtnContext<S, Re>>,
     origin: Address,
     target: Address,
@@ -740,16 +706,7 @@ impl<
 {
     fn drop(&mut self) {
         self.release_requested.set(true);
-        if let Some(now) = self.last_now.get() {
-            retire_sender_state(
-                self.state,
-                self.slot_binding,
-                self.release_requested,
-                self.retired_connection_ids,
-                self.connection_reuse_delay,
-                now,
-            );
-        }
+        retire_sender_state(self.state, self.slot_binding, self.release_requested);
     }
 }
 
@@ -923,15 +880,21 @@ impl<
 ///
 /// Drop releases the source so the endpoint may switch back to mailbox
 /// mode (or accept a new explicit receiver for a different source).
-pub struct EndpointReceiver<'a, E, Ra: Reassembler, const MAX_STREAMS: usize> {
-    rx_state: &'a SyncRefCell<MultiReceiverState<E, Ra, MAX_STREAMS>>,
+pub struct EndpointReceiver<
+    'a,
+    E,
+    Ra: Reassembler,
+    const MAX_STREAMS: usize,
+    const MAX_PEERS: usize,
+> {
+    rx_state: &'a SyncRefCell<MultiReceiverState<E, Ra, MAX_STREAMS, MAX_PEERS>>,
     bound_sources: &'a SyncRefCell<Vec<Address, MAX_STREAMS>>,
     mode: &'a Cell<Mode>,
     source: Address,
 }
 
-impl<'a, E, Ra: Reassembler, const MAX_STREAMS: usize> Drop
-    for EndpointReceiver<'a, E, Ra, MAX_STREAMS>
+impl<'a, E, Ra: Reassembler, const MAX_STREAMS: usize, const MAX_PEERS: usize> Drop
+    for EndpointReceiver<'a, E, Ra, MAX_STREAMS, MAX_PEERS>
 {
     fn drop(&mut self) {
         let now_empty = self.bound_sources.with_mut(|bs| {
@@ -946,8 +909,8 @@ impl<'a, E, Ra: Reassembler, const MAX_STREAMS: usize> Drop
     }
 }
 
-impl<'a, E: Clone, Ra: Reassembler, const MAX_STREAMS: usize>
-    EndpointReceiver<'a, E, Ra, MAX_STREAMS>
+impl<'a, E: Clone, Ra: Reassembler, const MAX_STREAMS: usize, const MAX_PEERS: usize>
+    EndpointReceiver<'a, E, Ra, MAX_STREAMS, MAX_PEERS>
 {
     /// Returns the bound source.
     pub fn source(&self) -> Address {
@@ -966,16 +929,26 @@ impl<'a, E: Clone, Ra: Reassembler, const MAX_STREAMS: usize>
                 if let Some(ref e) = s.error {
                     return Poll::Ready(Err(e.clone()));
                 }
+                let mut event = None;
                 for (connection, stream) in s.streams.iter_mut() {
                     if connection.sender() == self.source {
                         match take_recv_event(stream, buf) {
-                            Ok(Some(kind)) => return Poll::Ready(Ok(kind)),
+                            Ok(Some(kind)) => {
+                                event = Some((*connection, kind));
+                                break;
+                            }
                             Ok(None) => {}
                             Err(error) => {
                                 return Poll::Ready(Err(TransportError::Receiver(error)));
                             }
                         }
                     }
+                }
+                if let Some((connection, kind)) = event {
+                    if kind == RecvKind::Eos {
+                        s.streams.remove(&connection);
+                    }
+                    return Poll::Ready(Ok(kind));
                 }
                 Poll::Pending
             })
@@ -1013,8 +986,8 @@ impl<'a, E: Clone, Ra: Reassembler, const MAX_STREAMS: usize>
                 self.rx_state.with_mut(|s| -> Result<(), ReceiverError> {
                     if let Some(stream) = s.streams.get_mut(&connection) {
                         discard_eos_message(stream)?;
-                        stream.eos_observed = true;
                     }
+                    s.streams.remove(&connection);
                     Ok(())
                 })?;
                 Ok(None)
@@ -1039,21 +1012,22 @@ impl<'a, E: Clone, Ra: Reassembler, const MAX_STREAMS: usize>
 /// Multi-source inbound view.
 ///
 /// Receives messages from any source. Drop releases mailbox mode.
-pub struct EndpointMailbox<'a, E, Ra: Reassembler, const MAX_STREAMS: usize> {
-    rx_state: &'a SyncRefCell<MultiReceiverState<E, Ra, MAX_STREAMS>>,
+pub struct EndpointMailbox<'a, E, Ra: Reassembler, const MAX_STREAMS: usize, const MAX_PEERS: usize>
+{
+    rx_state: &'a SyncRefCell<MultiReceiverState<E, Ra, MAX_STREAMS, MAX_PEERS>>,
     mode: &'a Cell<Mode>,
 }
 
-impl<'a, E, Ra: Reassembler, const MAX_STREAMS: usize> Drop
-    for EndpointMailbox<'a, E, Ra, MAX_STREAMS>
+impl<'a, E, Ra: Reassembler, const MAX_STREAMS: usize, const MAX_PEERS: usize> Drop
+    for EndpointMailbox<'a, E, Ra, MAX_STREAMS, MAX_PEERS>
 {
     fn drop(&mut self) {
         self.mode.set(Mode::None);
     }
 }
 
-impl<'a, E: Clone, Ra: Reassembler, const MAX_STREAMS: usize>
-    EndpointMailbox<'a, E, Ra, MAX_STREAMS>
+impl<'a, E: Clone, Ra: Reassembler, const MAX_STREAMS: usize, const MAX_PEERS: usize>
+    EndpointMailbox<'a, E, Ra, MAX_STREAMS, MAX_PEERS>
 {
     /// Receives the next event from any source.
     ///
@@ -1069,14 +1043,24 @@ impl<'a, E: Clone, Ra: Reassembler, const MAX_STREAMS: usize>
                 if let Some(ref e) = s.error {
                     return Poll::Ready(Err(e.clone()));
                 }
+                let mut event = None;
                 for (connection, stream) in s.streams.iter_mut() {
                     match take_recv_event(stream, buf) {
-                        Ok(Some(kind)) => return Poll::Ready(Ok((*connection, kind))),
+                        Ok(Some(kind)) => {
+                            event = Some((*connection, kind));
+                            break;
+                        }
                         Ok(None) => {}
                         Err(error) => {
                             return Poll::Ready(Err(TransportError::Receiver(error)));
                         }
                     }
+                }
+                if let Some((connection, kind)) = event {
+                    if kind == RecvKind::Eos {
+                        s.streams.remove(&connection);
+                    }
+                    return Poll::Ready(Ok((connection, kind)));
                 }
                 Poll::Pending
             })
@@ -1115,8 +1099,8 @@ impl<'a, E: Clone, Ra: Reassembler, const MAX_STREAMS: usize>
                 self.rx_state.with_mut(|s| -> Result<(), ReceiverError> {
                     if let Some(stream) = s.streams.get_mut(&connection) {
                         discard_eos_message(stream)?;
-                        stream.eos_observed = true;
                     }
+                    s.streams.remove(&connection);
                     Ok(())
                 })?;
                 Ok((connection, None))
@@ -1155,14 +1139,15 @@ impl<'a, E: Clone, Ra: Reassembler, const MAX_STREAMS: usize>
                     return Poll::Ready(Err(error.clone()));
                 }
 
+                let mut eos = None;
                 for (connection, stream) in state.streams.iter_mut() {
                     match peek_recv_event(stream) {
                         Some(PeekOutcome::Eos) => {
                             if let Err(error) = discard_eos_message(stream) {
                                 return Poll::Ready(Err(TransportError::Receiver(error)));
                             }
-                            stream.eos_observed = true;
-                            return Poll::Ready(Ok((*connection, None)));
+                            eos = Some(*connection);
+                            break;
                         }
                         Some(PeekOutcome::Data) => {
                             let Some(len) = stream.machine.message_len() else {
@@ -1191,6 +1176,11 @@ impl<'a, E: Clone, Ra: Reassembler, const MAX_STREAMS: usize>
                     }
                 }
 
+                if let Some(connection) = eos {
+                    state.streams.remove(&connection);
+                    return Poll::Ready(Ok((connection, None)));
+                }
+
                 Poll::Pending
             })
         })
@@ -1217,14 +1207,14 @@ fn peek_recv_event<R: Reassembler>(stream: &StreamState<R>) -> Option<PeekOutcom
     if stream.machine.has_message() {
         return Some(PeekOutcome::Data);
     }
-    if !stream.eos_observed && eos_reached(stream) {
+    if eos_reached(stream) {
         return Some(PeekOutcome::Eos);
     }
     None
 }
 
 /// Consume the next recv event for `stream`, copying any payload bytes
-/// into `buf` and updating the stream's EOS-observed state. Returns
+/// into `buf`. Returns
 /// `None` when the stream has nothing ready.
 fn take_recv_event<R: Reassembler>(
     stream: &mut StreamState<R>,
@@ -1232,7 +1222,6 @@ fn take_recv_event<R: Reassembler>(
 ) -> Result<Option<RecvKind>, ReceiverError> {
     if pending_eos_message(stream) {
         discard_eos_message(stream)?;
-        stream.eos_observed = true;
         return Ok(Some(RecvKind::Eos));
     }
     if stream.machine.has_message() {
@@ -1247,15 +1236,14 @@ fn take_recv_event<R: Reassembler>(
         apply_consumption_outcome(stream, outcome);
         return Ok(Some(RecvKind::Data(len)));
     }
-    if !stream.eos_observed && eos_reached(stream) {
-        stream.eos_observed = true;
+    if eos_reached(stream) {
         return Ok(Some(RecvKind::Eos));
     }
     Ok(None)
 }
 
 fn pending_eos_message<R: Reassembler>(stream: &StreamState<R>) -> bool {
-    !stream.eos_observed && stream.machine.has_pending_eos_message()
+    stream.machine.has_pending_eos_message()
 }
 
 fn discard_eos_message<R: Reassembler>(stream: &mut StreamState<R>) -> Result<(), ReceiverError> {

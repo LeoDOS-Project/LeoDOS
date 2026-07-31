@@ -9,6 +9,7 @@ use leodos_libcfs::cfe::duration::Duration;
 use leodos_libcfs::cfe::time::SysTime;
 
 use crate::network::NetworkWrite;
+use crate::network::isl::address::Address;
 use crate::network::spp::SequenceCount;
 use crate::transport::srspp::api::cfs::Clock;
 use crate::transport::srspp::machine::receiver::AckInfo;
@@ -32,31 +33,69 @@ use super::TransportError;
 /// Buffer size for outgoing ACK packets.
 pub(super) const ACK_BUFFER_SIZE: usize = 32;
 
+const CONNECTION_ID_WORDS: usize = 4;
+
+/// Connection identifiers already opened by one remote sender.
+pub(super) struct ConnectionHistory {
+    seen: [u64; CONNECTION_ID_WORDS],
+}
+
+impl ConnectionHistory {
+    fn new() -> Self {
+        Self {
+            seen: [0; CONNECTION_ID_WORDS],
+        }
+    }
+
+    fn contains(&self, connection_id: u8) -> bool {
+        let id = connection_id as usize;
+        self.seen[id / u64::BITS as usize] & (1 << (id % u64::BITS as usize)) != 0
+    }
+
+    fn prepare(&mut self, connection_id: u8) {
+        if connection_id == 0 && self.seen.iter().all(|word| *word == u64::MAX) {
+            self.seen = [0; CONNECTION_ID_WORDS];
+        }
+    }
+
+    fn record(&mut self, connection_id: u8) {
+        let id = connection_id as usize;
+        self.seen[id / u64::BITS as usize] |= 1 << (id % u64::BITS as usize);
+    }
+}
+
 /// Receiver state for one incoming connection.
 pub(super) struct StreamState<R: Reassembler> {
     pub(super) machine: ReceiverMachine<R>,
     pub(super) ack_deadline: Option<SysTime>,
     pub(super) progress_deadline: Option<SysTime>,
-    /// Time when the receiver had accepted every packet through EOS.
-    pub(super) closed_at: Option<SysTime>,
-    /// True once the EOS marker has been delivered to the consumer.
-    pub(super) eos_observed: bool,
 }
 
 /// Multi-source receive state shared by mailbox and explicit receiver views.
-pub(super) struct MultiReceiverState<E, R: Reassembler, const MAX_STREAMS: usize> {
+pub(super) struct MultiReceiverState<
+    E,
+    R: Reassembler,
+    const MAX_STREAMS: usize,
+    const MAX_PEERS: usize,
+> {
     pub(super) config: ReceiverConfig,
     pub(super) streams: LinearMap<Connection, StreamState<R>, MAX_STREAMS>,
+    pub(super) connection_history: LinearMap<Address, ConnectionHistory, MAX_PEERS>,
     pub(super) ack_delay: Duration,
     pub(super) error: Option<TransportError<E>>,
 }
 
+enum DispatchResult {
+    Handled(HandleResult),
+    Duplicate,
+    Unavailable,
+}
+
 /// Processes an incoming data or end-of-stream packet.
-pub(super) async fn process_data<E, R, C, const MAX_STREAMS: usize>(
-    state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS>>,
+pub(super) async fn process_data<E, R, C, const MAX_STREAMS: usize, const MAX_PEERS: usize>(
+    state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS, MAX_PEERS>>,
     ack_buffer: &mut [u8],
     packet: &[u8],
-    connection_reuse_delay: Duration,
     clock: &C,
     link: &mut impl NetworkWrite<Error = E>,
 ) -> Result<(), TransportError<E>>
@@ -68,9 +107,6 @@ where
     let Ok(parsed) = SrsppPacket::parse(packet) else {
         return Ok(());
     };
-    let now = clock.now();
-    prune_closed_streams(state, now, connection_reuse_delay);
-
     match parsed.srspp_type() {
         Ok(SrsppType::Data) => {
             let Ok(data) = SrsppDataPacket::parse(packet) else {
@@ -85,8 +121,7 @@ where
             let result = drive_machine(state, connection, |machine| {
                 machine.handle_data(seq, flags, &data.payload)
             })?;
-            record_closed_time(state, connection, now);
-            drive_actions(state, ack_buffer, connection, result, clock, link).await
+            finish_dispatch(state, ack_buffer, connection, seq, result, clock, link).await
         }
         Ok(SrsppType::Eos) => {
             let Ok(eos) = SrsppEosPacket::parse(packet) else {
@@ -100,8 +135,7 @@ where
             let flags = eos.primary.sequence_flag();
             let result =
                 drive_machine(state, connection, |machine| machine.handle_eos(seq, flags))?;
-            record_closed_time(state, connection, now);
-            drive_actions(state, ack_buffer, connection, result, clock, link).await
+            finish_dispatch(state, ack_buffer, connection, seq, result, clock, link).await
         }
         _ => Ok(()),
     }
@@ -112,80 +146,103 @@ pub(super) fn eos_reached<R: Reassembler>(stream: &StreamState<R>) -> bool {
 }
 
 /// Creates receiver state for a new connection and applies one machine event.
-fn drive_machine<E, R, F, const MAX_STREAMS: usize>(
-    state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS>>,
+fn drive_machine<E, R, F, const MAX_STREAMS: usize, const MAX_PEERS: usize>(
+    state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS, MAX_PEERS>>,
     connection: Connection,
     event: F,
-) -> Result<HandleResult, TransportError<E>>
+) -> Result<DispatchResult, TransportError<E>>
 where
     E: Clone,
     R: Reassembler,
     F: FnOnce(&mut ReceiverMachine<R>) -> Result<HandleResult, ReceiverError>,
 {
-    state.with_mut(|s| -> Result<HandleResult, TransportError<E>> {
-        if !s.streams.contains_key(&connection) {
-            let _ = s.streams.insert(
+    state.with_mut(|s| -> Result<DispatchResult, TransportError<E>> {
+        if let Some(stream) = s.streams.get_mut(&connection) {
+            return Ok(DispatchResult::Handled(event(&mut stream.machine)?));
+        }
+
+        let inserted_history = !s.connection_history.contains_key(&connection.sender());
+        if inserted_history
+            && s.connection_history
+                .insert(connection.sender(), ConnectionHistory::new())
+                .is_err()
+        {
+            return Ok(DispatchResult::Unavailable);
+        }
+
+        let Some(history) = s.connection_history.get_mut(&connection.sender()) else {
+            return Ok(DispatchResult::Unavailable);
+        };
+        history.prepare(connection.id());
+        if history.contains(connection.id()) {
+            return Ok(DispatchResult::Duplicate);
+        }
+
+        if s.streams
+            .insert(
                 connection,
                 StreamState {
                     machine: ReceiverMachine::new(&s.config, connection.sender()),
                     ack_deadline: None,
                     progress_deadline: None,
-                    closed_at: None,
-                    eos_observed: false,
                 },
-            );
+            )
+            .is_err()
+        {
+            if inserted_history {
+                s.connection_history.remove(&connection.sender());
+            }
+            return Ok(DispatchResult::Unavailable);
         }
-        if let Some(stream) = s.streams.get_mut(&connection) {
-            Ok(event(&mut stream.machine)?)
-        } else {
-            Ok(HandleResult::default())
-        }
+
+        let Some(history) = s.connection_history.get_mut(&connection.sender()) else {
+            s.streams.remove(&connection);
+            return Ok(DispatchResult::Unavailable);
+        };
+        history.record(connection.id());
+        let Some(stream) = s.streams.get_mut(&connection) else {
+            return Ok(DispatchResult::Unavailable);
+        };
+        Ok(DispatchResult::Handled(event(&mut stream.machine)?))
     })
 }
 
-fn record_closed_time<E, R, const MAX_STREAMS: usize>(
-    state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS>>,
+async fn finish_dispatch<E, R, C, const MAX_STREAMS: usize, const MAX_PEERS: usize>(
+    state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS, MAX_PEERS>>,
+    ack_buffer: &mut [u8],
     connection: Connection,
-    now: SysTime,
-) where
+    sequence_count: SequenceCount,
+    result: DispatchResult,
+    clock: &C,
+    link: &mut impl NetworkWrite<Error = E>,
+) -> Result<(), TransportError<E>>
+where
+    E: Clone,
     R: Reassembler,
+    C: Clock,
 {
-    state.with_mut(|receiver| {
-        let Some(stream) = receiver.streams.get_mut(&connection) else {
-            return;
-        };
-        if stream.closed_at.is_none() && eos_reached(stream) {
-            stream.closed_at = Some(now);
+    match result {
+        DispatchResult::Handled(result) => {
+            drive_actions(state, ack_buffer, connection, result, clock, link).await
         }
-    });
-}
-
-fn prune_closed_streams<E, R, const MAX_STREAMS: usize>(
-    state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS>>,
-    now: SysTime,
-    connection_reuse_delay: Duration,
-) where
-    R: Reassembler,
-{
-    let delay = SysTime::from(connection_reuse_delay);
-    state.with_mut(|receiver| {
-        let expired = receiver
-            .streams
-            .iter()
-            .filter_map(|(connection, stream)| {
-                let closed_at = stream.closed_at?;
-                (stream.eos_observed && now >= closed_at + delay).then_some(*connection)
-            })
-            .collect::<heapless::Vec<_, MAX_STREAMS>>();
-        for connection in expired {
-            let _ = receiver.streams.remove(&connection);
+        DispatchResult::Duplicate => {
+            let result = HandleResult {
+                ack: Some(AckInfo {
+                    destination: connection.sender(),
+                    cumulative_ack: sequence_count,
+                    selective_bitmap: 0,
+                }),
+                ..HandleResult::default()
+            };
+            drive_actions(state, ack_buffer, connection, result, clock, link).await
         }
-    });
+        DispatchResult::Unavailable => Ok(()),
+    }
 }
 
 /// Walks expired ACK and progress timers across all streams.
-pub(super) async fn handle_timeouts<E, R, C, const MAX_STREAMS: usize>(
-    state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS>>,
+pub(super) async fn handle_timeouts<E, R, C, const MAX_STREAMS: usize, const MAX_PEERS: usize>(
+    state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS, MAX_PEERS>>,
     ack_buffer: &mut [u8],
     clock: &C,
     link: &mut impl NetworkWrite<Error = E>,
@@ -249,8 +306,8 @@ where
 }
 
 /// Earliest deadline across all streams (ACK or progress).
-pub(super) fn next_deadline<E, R, const MAX_STREAMS: usize>(
-    state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS>>,
+pub(super) fn next_deadline<E, R, const MAX_STREAMS: usize, const MAX_PEERS: usize>(
+    state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS, MAX_PEERS>>,
 ) -> Option<SysTime>
 where
     R: Reassembler,
@@ -265,8 +322,8 @@ where
     })
 }
 
-async fn drive_actions<E, R, C, const MAX_STREAMS: usize>(
-    state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS>>,
+async fn drive_actions<E, R, C, const MAX_STREAMS: usize, const MAX_PEERS: usize>(
+    state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS, MAX_PEERS>>,
     ack_buffer: &mut [u8],
     connection: Connection,
     result: HandleResult,
@@ -332,4 +389,27 @@ where
     });
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ConnectionHistory;
+
+    #[test]
+    fn connection_history_rejects_reuse_until_the_identifier_wraps() {
+        let mut history = ConnectionHistory::new();
+        history.record(0);
+
+        history.prepare(0);
+        assert!(history.contains(0));
+
+        for connection_id in 1..=u8::MAX {
+            history.record(connection_id);
+        }
+
+        history.prepare(0);
+        assert!(!history.contains(0));
+        history.record(0);
+        assert!(history.contains(0));
+    }
 }

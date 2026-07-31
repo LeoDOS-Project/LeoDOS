@@ -28,7 +28,6 @@ use std::net::SocketAddr;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::time::Duration;
-use std::time::Instant;
 use zerocopy::network_endian::U32;
 use zerocopy::network_endian::U64;
 use zerocopy::FromBytes;
@@ -62,8 +61,6 @@ const POOL_OVERHEAD: usize = 1024;
 const POOL_BYTES: usize = SRSPP_BUF_SIZE + 2 * SRSPP_MTU + POOL_OVERHEAD;
 
 const RX_REASM_BUF: usize = 8192;
-const CONNECTION_REUSE_DELAY: Duration = Duration::from_secs(60);
-
 static ACTIVE_JOB_IDS: LazyLock<ActiveJobIds> = LazyLock::new(ActiveJobIds::default);
 static CONNECTION_IDS: LazyLock<ConnectionIds> = LazyLock::new(ConnectionIds::default);
 
@@ -116,29 +113,30 @@ struct ConnectionIds {
 
 #[derive(Default)]
 struct ConnectionIdState {
+    peers: HashMap<Address, PeerConnectionIdState>,
+}
+
+#[derive(Default)]
+struct PeerConnectionIdState {
     active: HashSet<u8>,
-    retired_until: HashMap<u8, Instant>,
     next: u8,
 }
 
 impl ConnectionIds {
-    fn allocate(&self) -> Result<ConnectionId<'_>, String> {
+    fn allocate(&self, target: Address) -> Result<ConnectionId<'_>, String> {
         let mut state = self
             .state
             .lock()
             .map_err(|_| "SRSPP connection identifiers are unavailable".to_string())?;
-        let now = Instant::now();
-        state.retired_until.retain(|_, until| *until > now);
+        let peer = state.peers.entry(target).or_default();
 
         for _ in 0..=u8::MAX {
-            let connection_id = state.next;
-            state.next = state.next.wrapping_add(1);
-            if !state.active.contains(&connection_id)
-                && !state.retired_until.contains_key(&connection_id)
-            {
-                state.active.insert(connection_id);
+            let connection_id = peer.next;
+            peer.next = peer.next.wrapping_add(1);
+            if peer.active.insert(connection_id) {
                 return Ok(ConnectionId {
                     owner: self,
+                    target,
                     connection_id,
                 });
             }
@@ -149,6 +147,7 @@ impl ConnectionIds {
 
 struct ConnectionId<'a> {
     owner: &'a ConnectionIds,
+    target: Address,
     connection_id: u8,
 }
 
@@ -161,10 +160,9 @@ impl ConnectionId<'_> {
 impl Drop for ConnectionId<'_> {
     fn drop(&mut self) {
         if let Ok(mut state) = self.owner.state.lock() {
-            state.active.remove(&self.connection_id);
-            state
-                .retired_until
-                .insert(self.connection_id, Instant::now() + CONNECTION_REUSE_DELAY);
+            if let Some(peer) = state.peers.get_mut(&self.target) {
+                peer.active.remove(&self.connection_id);
+            }
         }
     }
 }
@@ -365,7 +363,7 @@ pub async fn ping_via_gateway(
         .header_overhead(SrsppDataPacket::HEADER_SIZE)
         .build();
     let pool = HeapBufferPool::new(POOL_BYTES);
-    let connection_id = CONNECTION_IDS.allocate()?;
+    let connection_id = CONNECTION_IDS.allocate(target)?;
     let mut sender: SrsppSender<_, _, _, SRSPP_WIN, SRSPP_MTU> =
         SrsppSender::new_with_connection_id(
             sender_config,
@@ -524,7 +522,7 @@ pub async fn wordcount_via_gateway(
         .header_overhead(SrsppDataPacket::HEADER_SIZE)
         .build();
     let pool = HeapBufferPool::new(POOL_BYTES);
-    let connection_id = CONNECTION_IDS.allocate()?;
+    let connection_id = CONNECTION_IDS.allocate(target)?;
     let mut sender: SrsppSender<_, _, _, SRSPP_WIN, SRSPP_MTU> =
         SrsppSender::new_with_connection_id(
             sender_config,
@@ -711,13 +709,26 @@ mod tests {
     }
 
     #[test]
-    fn retired_connection_identifier_is_not_reused_immediately() {
+    fn connection_identifiers_are_sequential_per_receiver() {
         let connections = ConnectionIds::default();
-        let first = connections.allocate().unwrap();
+        let first = connections.allocate(target()).unwrap();
         let first_id = first.id();
         drop(first);
 
-        assert_ne!(connections.allocate().unwrap().id(), first_id);
+        assert_eq!(first_id, 0);
+        assert_eq!(connections.allocate(target()).unwrap().id(), 1);
+        assert_eq!(connections.allocate(origin()).unwrap().id(), 0);
+    }
+
+    #[test]
+    fn connection_identifiers_wrap_after_255() {
+        let connections = ConnectionIds::default();
+        for expected in 0..=u8::MAX {
+            let connection = connections.allocate(target()).unwrap();
+            assert_eq!(connection.id(), expected);
+            drop(connection);
+        }
+        assert_eq!(connections.allocate(target()).unwrap().id(), 0);
     }
 
     #[tokio::test]

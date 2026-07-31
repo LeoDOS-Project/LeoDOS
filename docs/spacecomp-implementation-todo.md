@@ -149,14 +149,14 @@ before the same ID is assigned again.
 - [x] Assign a connection ID when SpaceComp creates a remote channel, and use
   it to associate end-of-stream with the correct job and message type.
 - [x] Identify each connection by source address and connection ID.
-- [ ] Assign connection IDs sequentially for each sender and receiver, wrapping
+- [x] Assign connection IDs sequentially for each sender and receiver, wrapping
   from 255 to 0.
-- [ ] Remove the connection reuse delay from SRSPP and SpaceCoMP configuration.
-- [ ] Retain enough information about closed connections to reject delayed
+- [x] Remove the connection reuse delay from SRSPP and SpaceCoMP configuration.
+- [x] Retain enough information about closed connections to reject delayed
   packets until their connection IDs wrap.
 - [x] Test concurrent channels between the same two satellites.
-- [ ] Test delayed Data, ACK, and end-of-stream packets before and after
-  connection-ID wraparound.
+- [x] Test that delayed Data, ACK, and end-of-stream packets are rejected before
+  reuse and that delivery continues after connection-ID wraparound.
 
 ## Capacity Configuration
 
