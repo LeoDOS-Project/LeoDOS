@@ -1774,8 +1774,8 @@ cFS Rust wrapper & \githubfile{crates/leodos-libcfs/src/lib.rs} \\
 \clearpage
 \subsection{SpaceCoMP Protocol Implementation}
 
-LeoDOS implements SpaceCoMP in \githubdir{crates/leodos-spacecomp/} using the
-\code{SpaceCompNode} struct and the \code{SpaceComp} trait.
+LeoDOS implements SpaceCoMP using the \code{SpaceCompNode} struct and the
+\code{SpaceComp} trait.\footnote{\githubdir{crates/leodos-spacecomp/}}
 
 \code{SpaceCompNode} is the main runtime type for SpaceCoMP on one satellite.
 To create and start a \code{SpaceCompNode}, the user supplies an implementation
@@ -1793,14 +1793,14 @@ SRSPP connection together with the connection that carried them.
 \code{SpaceCompNode} then demultiplexes each message by its message type and
 job identifier.
 
-Functions in \githubfile{crates/leodos-spacecomp/src/coordinator.rs} perform job
-coordination within the \code{SpaceCompNode} message dispatcher. A submitted
-job is stored as a \code{PendingJob}. When no other job is being assigned, the
-next \code{PendingJob} is used to construct a plan, and the progress of sending
-its assignments is stored in an \code{AssignmentState}. Once all assignments
-have been sent, the \code{AssignmentState} is discarded and assignment of the
-next pending job can begin. Assignment is sequential, while jobs that have
-already been assigned may execute concurrently.
+Job coordination is implemented by functions called from the
+\code{SpaceCompNode} message dispatcher.\footnote{\githubfile{crates/leodos-spacecomp/src/coordinator.rs}}
+A submitted job is stored as a \code{PendingJob}. When no other job is being
+assigned, the next \code{PendingJob} is used to construct a plan, and the
+progress of sending its assignments is stored in an \code{AssignmentState}.
+Once all assignments have been sent, the \code{AssignmentState} is discarded
+and assignment of the next pending job can begin. Assignment is sequential,
+while jobs that have already been assigned may execute concurrently.
 
 Collector and Mapper methods receive an \code{AnySpaceCompTx}. This type
 contains a \code{LocalSpaceCompTx} when the receiving role is on the same
@@ -1817,18 +1817,22 @@ arrived from another satellite or was transferred in memory.
 
 \subsection{SRSPP Protocol Implementation}
 
-LeoDOS implements SRSPP in
-\githubdir{crates/leodos-protocols/src/transport/srspp/} using the
-\code{SrsppEndpoint} and \code{SenderMachine} structs and the
-\code{ReceiverBackend} trait. Connection state for one satellite or ground
-station is stored in \code{SrsppEndpoint}. It contains a fixed number of sender
-slots and receiver states, allowing several connections to share the same
-network layer.
+LeoDOS implements SRSPP using the \code{SrsppEndpoint} and
+\code{SenderMachine} structs and the \code{ReceiverBackend}
+trait.\footnote{\githubdir{crates/leodos-protocols/src/transport/srspp/}}
 
-Application code accesses this state through three handle types.
+\code{SrsppEndpoint} contains the SRSPP state belonging to one satellite or
+ground station. It supports a bounded number of outgoing and incoming
+connections. Outgoing connections occupy sender slots, while receiver state is
+created when packets arrive on a new incoming connection. These limits bound
+the memory used by the endpoint.
+
+\code{SrsppEndpoint} provides three handle types for sending and receiving
+messages.
 \code{EndpointSender} represents one outgoing connection to a target.
-\code{EndpointReceiver} receives messages from one known source.
-\code{EndpointMailbox} receives messages from any source.
+\code{EndpointReceiver} receives messages from one configured source.
+\code{EndpointMailbox} receives messages from every incoming connection and
+returns each message together with the connection on which it arrived.
 
 Each outgoing connection uses a \code{SenderMachine} to maintain its sliding
 window and sequence count. Calling \code{EndpointSender::send} divides a
@@ -1851,16 +1855,16 @@ state through \code{SyncRefCell}, which prevents overlapping mutable access.
 
 \subsection{Routing Protocol Implementation}
 
-LeoDOS implements ISL routing in
-\githubdir{crates/leodos-protocols/src/network/isl/routing/} using the
-\code{Router} struct and the \code{RoutingAlgorithm} trait. Packet forwarding
-state is stored in \code{Router} and exposed through the \code{NetworkWrite}
-and \code{NetworkRead} traits. These traits allow SRSPP and other transport
-protocols to exchange packets without depending on a particular routing
-implementation. The router contains one data link for each neighbouring
-satellite and one ground link. Each link implements the \code{Datalink} trait
-and is stored in a \code{Port} together with the buffers and outgoing queue
-used for forwarding.
+LeoDOS implements ISL routing using the \code{Router} struct and the
+\code{RoutingAlgorithm}
+trait.\footnote{\githubdir{crates/leodos-protocols/src/network/isl/routing/}}
+Packet forwarding state is stored in \code{Router} and exposed through the
+\code{NetworkWrite} and \code{NetworkRead} traits. These traits allow SRSPP and
+other transport protocols to exchange packets without depending on a
+particular routing implementation. The router contains one data link for each
+neighbouring satellite and one ground link. Each link implements the
+\code{Datalink} trait and is stored in a \code{Port} together with the buffers
+and outgoing queue used for forwarding.
 
 Next-hop selection is delegated to the \code{RoutingAlgorithm} trait. Its
 \code{route} method receives the current satellite, destination address, and
@@ -1881,10 +1885,10 @@ the selected \code{Port} until its data link accepts it.
 cFS integration is implemented outside \code{Router} by the router cFS app.
 The app supplies outgoing packets from local apps to \code{NetworkWrite} and
 publishes packets returned by \code{NetworkRead} on the Software Bus topic
-selected by their APID. \githubdir{apps/router_udp/} instantiates
-\code{Router} with \code{UdpDatalink} for local simulation. A deployed router
-app may instantiate the same type with data links that provide transfer
-framing, link security, and coding.
+selected by their APID. The UDP router app instantiates \code{Router} with
+\code{UdpDatalink} for local simulation.\footnote{\githubdir{apps/router_udp/}}
+A deployed router app may instantiate the same type with data links that
+provide transfer framing, link security, and coding.
 
 \subsection{Build}
 
