@@ -126,7 +126,7 @@
 
 \title{SpaceCoMP System Description}
 \author{Klas Segeljakt}
-\date{July 27, 2026}
+\date{July 31, 2026}
 
 \begin{document}
 \maketitle
@@ -753,9 +753,9 @@ flows from collectors to mappers, from mappers to the reducer, and from the
 reducer back toward ground.}
 \end{figure}
 
-To assign a job, the coordinator first sends the Reducer its assignment and
-waits for a \code{ReducerReady} message. It then assigns one Mapper and waits
-for that Mapper's \code{MapperReady} message before assigning the next Mapper.
+To assign a job, the coordinator first sends the Reducer its assignment. After
+receiving a \code{ReducerReady} message, it assigns one Mapper and waits for
+that Mapper's \code{MapperReady} message before assigning the next Mapper.
 After every Mapper has confirmed that it is ready, the coordinator assigns the
 Collectors, which then begin sending data. The confirmations are necessary
 because assignment messages sent to different satellites may follow different
@@ -1810,9 +1810,9 @@ Once all assignments have been sent, the \code{AssignmentState} is discarded
 and assignment of the next pending job can begin. Assignment is sequential,
 while jobs that have already been assigned may execute concurrently.
 
-Collector and Mapper methods receive an \code{AnySpaceCompTx}. This type
-contains a \code{LocalSpaceCompTx} when the receiving role is on the same
-satellite, or a \code{SpaceCompTx} when data must be sent to another satellite.
+Collector and Mapper methods receive an \code{AnySpaceCompTx}. It contains a
+\code{LocalSpaceCompTx} for a role on the same satellite. For a role on another
+satellite, it contains a \code{SpaceCompTx}.
 \code{LocalSpaceCompTx} transfers the application data in memory.
 \code{SpaceCompTx} wraps an SRSPP \code{EndpointSender} and places each data
 chunk in a SpaceComp message containing the job identifier and message type.
@@ -1846,8 +1846,8 @@ returns each message together with the connection on which it arrived.
 Each outgoing connection uses a \code{SenderMachine} to maintain its sliding
 window and sequence count. Calling \code{EndpointSender::send} divides a
 message into segments and supplies each segment to this state machine. The
-machine retains unacknowledged data and produces \code{SenderActions} for
-packets that must be sent. Each sender slot stores one \code{SenderMachine},
+machine retains unacknowledged data and stores requests to send packets or stop
+timers in \code{SenderActions}. Each sender slot stores one \code{SenderMachine},
 its pending actions, and its retransmission timers.
 
 Each incoming connection uses a \code{ReceiverMachine<R>} to track sequence
@@ -2117,7 +2117,7 @@ Line coverage is the percentage of source lines executed at least once.
 Function coverage is the percentage of functions called at least once. Branch
 coverage is the percentage of conditional branches taken.
 
-The latest measured report is for commit \githubcommit{d8b98bd9}:
+The latest measured report is for commit \githubcommit{3418e6d2}:
 
 \Needspace{8\baselineskip}
 \begingroup
@@ -2129,11 +2129,11 @@ The latest measured report is for commit \githubcommit{d8b98bd9}:
 \textbf{Files counted} & \textbf{Line}\newline covered / total & \textbf{Function}\newline covered / total & \textbf{Branch}\newline covered / total \\
 \midrule
 \endhead
-\code{leodos-spacecomp} & \mbox{65.19\% (2071/3177)} & \mbox{74.45\% (239/321)} & \mbox{70.83\% (136/192)} \\
-Selected \code{leodos-protocols} & \mbox{81.49\% (5902/7243)} & \mbox{81.22\% (692/852)} & \mbox{63.41\% (435/686)} \\
+\code{leodos-spacecomp} & \mbox{59.62\% (2091/3507)} & \mbox{73.98\% (253/342)} & \mbox{70.31\% (135/192)} \\
+Selected \code{leodos-protocols} & \mbox{82.41\% (6170/7487)} & \mbox{81.96\% (727/887)} & \mbox{63.49\% (447/704)} \\
 Selected \code{leodos-libcfs} & \mbox{2.96\% (70/2366)} & \mbox{3.53\% (13/368)} & \mbox{3.08\% (4/130)} \\
-Router app & \mbox{0.00\% (0/205)} & \mbox{0.00\% (0/17)} & \mbox{0.00\% (0/28)} \\
-Total & \mbox{61.91\% (8043/12991)} & \mbox{60.59\% (944/1558)} & \mbox{55.50\% (575/1036)} \\
+Router app & \mbox{0.00\% (0/213)} & \mbox{0.00\% (0/17)} & \mbox{0.00\% (0/28)} \\
+Total & \mbox{61.38\% (8331/13573)} & \mbox{61.52\% (993/1614)} & \mbox{55.60\% (586/1054)} \\
 \bottomrule
 \end{longtable}
 \endgroup
