@@ -623,7 +623,7 @@ impl<
         let recv_done = self.rx_state.with(|s| {
             s.streams
                 .iter()
-                .all(|(_, stream)| stream.eos_observed && !stream.reassembler.has_message())
+                .all(|(_, stream)| stream.eos_observed && !stream.machine.has_message())
         });
         senders_idle && recv_done
     }
@@ -1024,7 +1024,7 @@ impl<'a, E: Clone, Ra: Reassembler, const MAX_STREAMS: usize>
                     .rx_state
                     .with_mut(|s| -> Result<Option<Ret>, ReceiverError> {
                         let stream = s.streams.get_mut(&connection).unwrap();
-                        let Some((ret, outcome)) = stream.reassembler.consume_message(f)? else {
+                        let Some((ret, outcome)) = stream.machine.consume_message(f)? else {
                             return Ok(None);
                         };
                         apply_consumption_outcome(stream, outcome);
@@ -1126,7 +1126,7 @@ impl<'a, E: Clone, Ra: Reassembler, const MAX_STREAMS: usize>
                     .rx_state
                     .with_mut(|s| -> Result<Option<Ret>, ReceiverError> {
                         let stream = s.streams.get_mut(&connection).unwrap();
-                        let Some((ret, outcome)) = stream.reassembler.consume_message(f)? else {
+                        let Some((ret, outcome)) = stream.machine.consume_message(f)? else {
                             return Ok(None);
                         };
                         apply_consumption_outcome(stream, outcome);
@@ -1165,14 +1165,14 @@ impl<'a, E: Clone, Ra: Reassembler, const MAX_STREAMS: usize>
                             return Poll::Ready(Ok((*connection, None)));
                         }
                         Some(PeekOutcome::Data) => {
-                            let Some(len) = stream.reassembler.message_len() else {
+                            let Some(len) = stream.machine.message_len() else {
                                 continue;
                             };
-                            let decision = f(*connection, stream.reassembler.reassembly_data(len));
+                            let decision = f(*connection, stream.machine.reassembly_data(len));
                             let ReceiveDecision::Accept(value) = decision else {
                                 continue;
                             };
-                            let consumed = stream.reassembler.consume_message(|_| ());
+                            let consumed = stream.machine.consume_message(|_| ());
                             let outcome = match consumed {
                                 Ok(Some(((), outcome))) => outcome,
                                 Ok(None) => {
@@ -1214,7 +1214,7 @@ fn peek_recv_event<R: Reassembler>(stream: &StreamState<R>) -> Option<PeekOutcom
     if pending_eos_message(stream) {
         return Some(PeekOutcome::Eos);
     }
-    if stream.reassembler.has_message() {
+    if stream.machine.has_message() {
         return Some(PeekOutcome::Data);
     }
     if !stream.eos_observed && eos_reached(stream) {
@@ -1235,8 +1235,8 @@ fn take_recv_event<R: Reassembler>(
         stream.eos_observed = true;
         return Ok(Some(RecvKind::Eos));
     }
-    if stream.reassembler.has_message() {
-        let Some((len, outcome)) = stream.reassembler.consume_message(|message| {
+    if stream.machine.has_message() {
+        let Some((len, outcome)) = stream.machine.consume_message(|message| {
             let len = message.len().min(buf.len());
             buf[..len].copy_from_slice(&message[..len]);
             len
@@ -1255,12 +1255,12 @@ fn take_recv_event<R: Reassembler>(
 }
 
 fn pending_eos_message<R: Reassembler>(stream: &StreamState<R>) -> bool {
-    !stream.eos_observed && stream.reassembler.message_len() == Some(0) && eos_reached(stream)
+    !stream.eos_observed && stream.machine.has_pending_eos_message()
 }
 
 fn discard_eos_message<R: Reassembler>(stream: &mut StreamState<R>) -> Result<(), ReceiverError> {
     if pending_eos_message(stream) {
-        if let Some((_, outcome)) = stream.reassembler.consume_message(|_| ())? {
+        if let Some(outcome) = stream.machine.discard_eos_message()? {
             apply_consumption_outcome(stream, outcome);
         }
     }

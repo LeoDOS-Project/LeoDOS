@@ -567,21 +567,20 @@ sees an ACK covering the EOS sequence number.
 
 == Implementation Architecture
 
-The receiver is split into three layers:
+Receiver state is divided among the following components:
 
-+ *Reassembler* (`Reassembler` trait) — buffering and delivery
-  only. Takes a packet, buffers or delivers it, returns a
-  `DataOutcome { progressed, has_gap }`. Gap-skipping returns
-  `GapOutcome { has_gap }`. No config, no ACK logic, no timers.
++ *Receiver machine* (`ReceiverMachine<R>`) — owns the acknowledgment
+  state and one reassembler selected by `R`. It processes received
+  packets and timer events, then returns acknowledgments and timer
+  actions to the driver.
+
++ *Reassembler* (`Reassembler` trait) — stores packet payloads and
+  reconstructs messages. It reports sequence progress and gaps to the
+  receiver machine, but does not perform network I/O or manage timers.
 
 + *Sequence tracker* (`ReceiverBase`) — owned by the reassembler.
   Tracks `expected_seq` and a `recv_bitmap` for duplicate
   detection. The reassembler calls `advance()`, `record_ooo()`, etc.
-
-+ *ACK state* (`AckState`) — owned by the driver, per stream.
-  Takes a `DataOutcome` or `GapOutcome` plus the reassembler's
-  current `expected_seq` and `recv_bitmap`, produces a
-  `HandleResult` with optional ACK info and timer actions.
 
 Three reassemblers are compared below. `PackedReassembler` (Option C) is
 the default.

@@ -3,11 +3,11 @@ use crate::network::NetworkWrite;
 use crate::network::isl::address::Address;
 use crate::network::spp::Apid;
 use crate::network::spp::SequenceCount;
-use crate::transport::srspp::machine::receiver::AckState;
 use crate::transport::srspp::machine::receiver::HandleResult;
 use crate::transport::srspp::machine::receiver::Reassembler;
 use crate::transport::srspp::machine::receiver::ReceiverConfig;
 use crate::transport::srspp::machine::receiver::ReceiverError;
+use crate::transport::srspp::machine::receiver::ReceiverMachine;
 use crate::transport::srspp::machine::receiver::TimerAction;
 use crate::transport::srspp::packet::SrsppAckPacket;
 use crate::transport::srspp::packet::SrsppDataPacket;
@@ -19,10 +19,6 @@ use tokio::time::Instant;
 use super::SrsppError;
 use super::sleep_until;
 use super::ticks_to_duration;
-
-fn seq_strictly_past(seq: u16, target: u16) -> bool {
-    SequenceCount::from(seq).is_after(SequenceCount::from(target))
-}
 
 /// Async srspp receiver.
 ///
@@ -41,19 +37,14 @@ pub struct SrsppReceiver<
     apid: Apid,
     /// Function code used in outgoing ACK packets.
     function_code: u8,
-    /// Stores packet payloads and reassembles messages.
-    reassembler: R,
-    /// ACK and timer state.
-    ack_state: AckState,
+    /// Protocol state for the incoming connection.
+    machine: ReceiverMachine<R>,
     /// Deadline for the delayed ACK timer.
     ack_timer: Option<Instant>,
     /// Deadline for the progress (inactivity) timer.
     progress_timer: Option<Instant>,
     /// Tick rate used to convert timer ticks to durations.
     ticks_per_sec: u32,
-    /// Sequence number of the EOS packet observed at the protocol
-    /// layer. `None` until an EOS arrives.
-    eos_seq: Option<SequenceCount>,
     /// Whether the caller has already consumed the EOS event via recv.
     eos_observed: bool,
     /// Buffer for receiving data packets from the link.
@@ -79,21 +70,21 @@ impl<
         link: L,
         ticks_per_sec: u32,
     ) -> Self {
-        let ack_state = AckState::new(&config, remote_address);
-        Self::new_inner(config, link, ticks_per_sec, ack_state, Some(remote_address))
+        let machine = ReceiverMachine::new(&config, remote_address);
+        Self::new_inner(config, link, ticks_per_sec, machine, Some(remote_address))
     }
 
     /// Creates a receiver that binds to the sender of the first packet.
     pub fn accept_any_sender(config: ReceiverConfig, link: L, ticks_per_sec: u32) -> Self {
-        let ack_state = AckState::unbound(&config);
-        Self::new_inner(config, link, ticks_per_sec, ack_state, None)
+        let machine = ReceiverMachine::unbound(&config);
+        Self::new_inner(config, link, ticks_per_sec, machine, None)
     }
 
     fn new_inner(
         config: ReceiverConfig,
         link: L,
         ticks_per_sec: u32,
-        ack_state: AckState,
+        machine: ReceiverMachine<R>,
         sender_address: Option<Address>,
     ) -> Self {
         let local_address = config.local_address;
@@ -104,12 +95,10 @@ impl<
             local_address,
             apid,
             function_code,
-            reassembler: R::new(),
-            ack_state,
+            machine,
             ack_timer: None,
             progress_timer: None,
             ticks_per_sec,
-            eos_seq: None,
             eos_observed: false,
             recv_buffer: [0u8; MTU],
             ack_buffer: [0u8; 32],
@@ -145,8 +134,8 @@ impl<
                 return Ok(None);
             }
 
-            if self.reassembler.has_message() {
-                let Some((len, outcome)) = self.reassembler.consume_message(|message| {
+            if self.machine.has_message() {
+                let Some((len, outcome)) = self.machine.consume_message(|message| {
                     let len = message.len().min(buf.len());
                     buf[..len].copy_from_slice(&message[..len]);
                     len
@@ -167,24 +156,20 @@ impl<
         }
     }
 
-    /// True once the EOS sequence has been ACKed by the receiver state
-    /// reassembler — i.e. expected_seq has advanced strictly past eos_seq.
+    /// True once the receiver has accepted every packet through EOS.
     fn eos_reached(&self) -> bool {
-        let Some(eos) = self.eos_seq else {
-            return false;
-        };
-        seq_strictly_past(self.reassembler.expected_seq().value(), eos.value())
+        self.machine.eos_reached()
     }
 
     /// Try to receive a message without blocking.
     ///
     /// Returns `None` if no complete message is available.
     pub fn try_recv(&mut self, buf: &mut [u8]) -> Result<Option<usize>, SrsppError> {
-        if !self.reassembler.has_message() || self.pending_eos_message() {
+        if !self.machine.has_message() || self.pending_eos_message() {
             return Ok(None);
         }
         let consumed = self
-            .reassembler
+            .machine
             .consume_message(|message| {
                 let len = message.len().min(buf.len());
                 buf[..len].copy_from_slice(&message[..len]);
@@ -206,7 +191,7 @@ impl<
     /// to read the message data without an intermediate copy.
     pub async fn wait_for_message(&mut self) -> Result<DeliveryToken<'_, L, R, MTU>, SrsppError> {
         loop {
-            if let Some(len) = self.reassembler.message_len() {
+            if let Some(len) = self.machine.message_len() {
                 return Ok(DeliveryToken {
                     rx: self,
                     msg_len: len,
@@ -269,26 +254,14 @@ impl<
                     return Ok(());
                 }
 
-                let outcome = self.reassembler.handle_data(
+                let result = self.machine.handle_data(
                     data.primary.sequence_count(),
                     data.primary.sequence_flag(),
                     &data.payload,
                 )?;
-
-                let result = self.ack_state.on_data(
-                    outcome,
-                    self.reassembler.expected_seq(),
-                    self.reassembler.recv_bitmap(),
-                );
                 self.apply_result(result).await?;
             }
             SrsppType::Eos => {
-                // EOS arrives as an empty Unsegmented payload at the
-                // EOS seq. Feed it through the same path so the seq is
-                // ACKed; if expected_seq just advanced past the EOS,
-                // drain the synthetic 0-byte message the reassembler
-                // produces so recv() surfaces the EOS exclusively via
-                // eos_reached and never as a 0-byte Data event.
                 let eos = SrsppEosPacket::parse(packet)
                     .map_err(|e| SrsppError::PacketError(format!("{:?}", e)))?;
                 let source_address = eos.srspp_header.source_address();
@@ -297,32 +270,9 @@ impl<
                     return Ok(());
                 }
 
-                let seq = eos.primary.sequence_count();
-                if self.eos_seq.is_none() {
-                    self.eos_seq = Some(seq);
-                }
-
-                let before = self.reassembler.expected_seq().value();
-                let outcome =
-                    self.reassembler
-                        .handle_data(seq, eos.primary.sequence_flag(), &[])?;
-                let after = self.reassembler.expected_seq().value();
-
-                if let Some(eos_seq) = self.eos_seq {
-                    let was_past = seq_strictly_past(before, eos_seq.value());
-                    let now_past = seq_strictly_past(after, eos_seq.value());
-                    if !was_past && now_past && self.reassembler.message_len() == Some(0) {
-                        if let Some((_, outcome)) = self.reassembler.consume_message(|_| ())? {
-                            self.apply_consumption_outcome(outcome);
-                        }
-                    }
-                }
-
-                let result = self.ack_state.on_data(
-                    outcome,
-                    self.reassembler.expected_seq(),
-                    self.reassembler.recv_bitmap(),
-                );
+                let result = self
+                    .machine
+                    .handle_eos(eos.primary.sequence_count(), eos.primary.sequence_flag())?;
                 self.apply_result(result).await?;
             }
             _ => {}
@@ -344,7 +294,7 @@ impl<
 
         if self.sender_address.is_none() {
             self.sender_address = Some(source_address);
-            self.ack_state.bind_remote(source_address);
+            self.machine.bind_remote(source_address);
         }
         self.connection_id = Some(connection_id);
         true
@@ -353,18 +303,14 @@ impl<
     /// Fires when the delayed ACK timer expires and sends an ACK.
     async fn handle_ack_timeout(&mut self) -> Result<(), SrsppError> {
         self.ack_timer = None;
-        let result = self.ack_state.on_ack_timeout(
-            self.reassembler.expected_seq(),
-            self.reassembler.recv_bitmap(),
-        );
+        let result = self.machine.on_ack_timeout();
         self.apply_result(result).await
     }
 
     /// Fires when the progress timer expires due to sender inactivity.
     async fn handle_progress_timeout(&mut self) -> Result<(), SrsppError> {
         self.progress_timer = None;
-        let outcome = self.reassembler.skip_gap()?;
-        let result = self.ack_state.on_gap_skip(outcome);
+        let result = self.machine.skip_gap()?;
         self.apply_result(result).await
     }
 
@@ -412,12 +358,12 @@ impl<
     }
 
     fn pending_eos_message(&self) -> bool {
-        !self.eos_observed && self.reassembler.message_len() == Some(0) && self.eos_reached()
+        !self.eos_observed && self.machine.has_pending_eos_message()
     }
 
     fn discard_eos_message(&mut self) -> Result<(), SrsppError> {
         if self.pending_eos_message() {
-            if let Some((_, outcome)) = self.reassembler.consume_message(|_| ())? {
+            if let Some(outcome) = self.machine.discard_eos_message()? {
                 self.apply_consumption_outcome(outcome);
             }
         }
@@ -471,7 +417,7 @@ impl<
     {
         let (result, outcome) = self
             .rx
-            .reassembler
+            .machine
             .consume_message(f)?
             .ok_or(SrsppError::ReceiverError(ReceiverError::ReassemblyError))?;
         self.rx.apply_consumption_outcome(outcome);

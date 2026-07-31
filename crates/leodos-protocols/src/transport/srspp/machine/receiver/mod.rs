@@ -102,7 +102,7 @@ pub struct ReceiverConfig {
 }
 
 /// ACK and timer state, driven by `DataOutcome`/`GapOutcome` from a reassembler.
-pub struct AckState {
+struct AckState {
     /// Address of the remote sender (ACK destination).
     remote_address: Option<Address>,
     /// If true, send ACKs immediately; otherwise use delayed ACKs.
@@ -119,7 +119,7 @@ pub struct AckState {
 
 impl AckState {
     /// Create ACK state for a stream from receiver config and remote address.
-    pub fn new(config: &ReceiverConfig, remote_address: Address) -> Self {
+    fn new(config: &ReceiverConfig, remote_address: Address) -> Self {
         Self {
             remote_address: Some(remote_address),
             immediate_ack: config.immediate_ack,
@@ -166,7 +166,7 @@ impl AckState {
     }
 
     /// Handle delayed ACK timer expiry.
-    pub fn on_ack_timeout(&mut self, seq: SequenceCount, bitmap: u16) -> HandleResult {
+    fn on_ack_timeout(&mut self, seq: SequenceCount, bitmap: u16) -> HandleResult {
         self.ack_timer_running = false;
         if self.ack_pending {
             self.emit_ack(seq, bitmap)
@@ -176,12 +176,7 @@ impl AckState {
     }
 
     /// Produce ACK/timer actions after the reassembler processed a data packet.
-    pub fn on_data(
-        &mut self,
-        outcome: DataOutcome,
-        seq: SequenceCount,
-        bitmap: u16,
-    ) -> HandleResult {
+    fn on_data(&mut self, outcome: DataOutcome, seq: SequenceCount, bitmap: u16) -> HandleResult {
         let progress_timer = self.progress_timeout_ticks.and_then(|ticks| {
             outcome
                 .has_gap
@@ -212,7 +207,7 @@ impl AckState {
     }
 
     /// Produce timer actions after the reassembler skipped a gap.
-    pub fn on_gap_skip(&mut self, outcome: GapOutcome) -> HandleResult {
+    fn on_gap_skip(&mut self, outcome: GapOutcome) -> HandleResult {
         let progress_timer = (!outcome.has_gap).then(|| TimerAction::Stop).or_else(|| {
             self.progress_timeout_ticks
                 .map(|ticks| TimerAction::Start { ticks })
@@ -254,6 +249,155 @@ pub trait Reassembler: Sized {
     fn expected_seq(&self) -> SequenceCount;
     /// Get the selective ACK bitmap.
     fn recv_bitmap(&self) -> u16;
+}
+
+/// Protocol state for one incoming SRSPP connection.
+///
+/// The machine combines acknowledgment state with the selected reassembler.
+/// Network I/O and timer deadlines are handled by the driver that owns it.
+pub struct ReceiverMachine<R: Reassembler> {
+    reassembler: R,
+    ack_state: AckState,
+    eos_seq: Option<SequenceCount>,
+}
+
+impl<R: Reassembler> ReceiverMachine<R> {
+    /// Creates receiver state for a known sender.
+    pub fn new(config: &ReceiverConfig, remote_address: Address) -> Self {
+        Self {
+            reassembler: R::new(),
+            ack_state: AckState::new(config, remote_address),
+            eos_seq: None,
+        }
+    }
+
+    /// Creates receiver state that binds to the first sender it accepts.
+    #[cfg(feature = "tokio")]
+    pub(crate) fn unbound(config: &ReceiverConfig) -> Self {
+        Self {
+            reassembler: R::new(),
+            ack_state: AckState::unbound(config),
+            eos_seq: None,
+        }
+    }
+
+    /// Sets the sender to which acknowledgments are returned.
+    #[cfg(feature = "tokio")]
+    pub(crate) fn bind_remote(&mut self, remote_address: Address) {
+        self.ack_state.bind_remote(remote_address);
+    }
+
+    /// Processes one data packet and returns the resulting protocol actions.
+    pub fn handle_data(
+        &mut self,
+        seq: SequenceCount,
+        flags: SequenceFlag,
+        payload: &[u8],
+    ) -> Result<HandleResult, ReceiverError> {
+        self.handle_segment(seq, flags, payload)
+    }
+
+    /// Processes an end-of-stream packet and returns the resulting actions.
+    pub fn handle_eos(
+        &mut self,
+        seq: SequenceCount,
+        flags: SequenceFlag,
+    ) -> Result<HandleResult, ReceiverError> {
+        if self.eos_seq.is_none() {
+            self.eos_seq = Some(seq);
+        }
+        self.handle_segment(seq, flags, &[])
+    }
+
+    fn handle_segment(
+        &mut self,
+        seq: SequenceCount,
+        flags: SequenceFlag,
+        payload: &[u8],
+    ) -> Result<HandleResult, ReceiverError> {
+        let before = self.reassembler.expected_seq();
+        let outcome = self.reassembler.handle_data(seq, flags, payload)?;
+        let after = self.reassembler.expected_seq();
+
+        if self.crossed_eos(before, after) && self.reassembler.message_len() == Some(0) {
+            let _ = self.reassembler.consume_message(|_| ())?;
+        }
+
+        Ok(self.ack_state.on_data(
+            outcome,
+            self.reassembler.expected_seq(),
+            self.reassembler.recv_bitmap(),
+        ))
+    }
+
+    fn crossed_eos(&self, before: SequenceCount, after: SequenceCount) -> bool {
+        self.eos_seq
+            .is_some_and(|eos| !before.is_after(eos) && after.is_after(eos))
+    }
+
+    /// Processes expiration of the delayed acknowledgment timer.
+    pub fn on_ack_timeout(&mut self) -> HandleResult {
+        self.ack_state.on_ack_timeout(
+            self.reassembler.expected_seq(),
+            self.reassembler.recv_bitmap(),
+        )
+    }
+
+    /// Skips the current sequence gap and returns the resulting timer actions.
+    pub fn skip_gap(&mut self) -> Result<HandleResult, ReceiverError> {
+        let outcome = self.reassembler.skip_gap()?;
+        Ok(self.ack_state.on_gap_skip(outcome))
+    }
+
+    /// Returns whether a complete message is ready for delivery.
+    pub fn has_message(&self) -> bool {
+        self.reassembler.has_message()
+    }
+
+    /// Returns the length of the pending message, if any.
+    pub fn message_len(&self) -> Option<usize> {
+        self.reassembler.message_len()
+    }
+
+    /// Returns the pending message bytes.
+    pub fn reassembly_data(&self, len: usize) -> &[u8] {
+        self.reassembler.reassembly_data(len)
+    }
+
+    /// Passes the pending message to `f` and marks it consumed.
+    pub fn consume_message<Ret>(
+        &mut self,
+        f: impl FnOnce(&[u8]) -> Ret,
+    ) -> Result<Option<(Ret, DataOutcome)>, ReceiverError> {
+        self.reassembler.consume_message(f)
+    }
+
+    /// Returns the next sequence count expected from the sender.
+    pub fn expected_seq(&self) -> SequenceCount {
+        self.reassembler.expected_seq()
+    }
+
+    /// Returns whether the end-of-stream sequence has been received in order.
+    pub fn eos_reached(&self) -> bool {
+        self.eos_seq
+            .is_some_and(|eos| self.reassembler.expected_seq().is_after(eos))
+    }
+
+    /// Returns whether the reassembler holds the synthetic message used for EOS.
+    pub fn has_pending_eos_message(&self) -> bool {
+        self.eos_reached() && self.reassembler.message_len() == Some(0)
+    }
+
+    /// Removes the synthetic message used to advance reassembly through EOS.
+    pub fn discard_eos_message(&mut self) -> Result<Option<DataOutcome>, ReceiverError> {
+        if !self.has_pending_eos_message() {
+            return Ok(None);
+        }
+        Ok(self
+            .reassembler
+            .consume_message(|_| ())?
+            .map(|(_, outcome)| outcome))
+    }
 }
 
 #[cfg(test)]
@@ -319,6 +463,50 @@ mod tests {
 
     fn discard_message<R: Reassembler>(rx: &mut R) {
         assert!(rx.consume_message(|_| ()).unwrap().is_some());
+    }
+
+    #[test]
+    fn receiver_machine_combines_reassembly_and_acknowledgment_state() {
+        type TestReassembler = DumbReassembler<64, 256>;
+
+        let mut machine =
+            ReceiverMachine::<TestReassembler>::new(&make_config(), test_remote_address());
+        let result = machine
+            .handle_data(
+                SequenceCount::from(0),
+                SequenceFlag::Unsegmented,
+                b"message",
+            )
+            .unwrap();
+
+        assert_eq!(result.ack.unwrap().cumulative_ack.value(), 0);
+        assert_eq!(machine.message_len(), Some(7));
+        let message = machine
+            .consume_message(|message| message.to_vec())
+            .unwrap()
+            .unwrap()
+            .0;
+        assert_eq!(message, b"message");
+    }
+
+    #[test]
+    fn receiver_machine_emits_delayed_ack_after_timeout() {
+        type TestReassembler = DumbReassembler<64, 256>;
+
+        let mut machine =
+            ReceiverMachine::<TestReassembler>::new(&make_delayed_config(), test_remote_address());
+        let received = machine
+            .handle_data(
+                SequenceCount::from(0),
+                SequenceFlag::Unsegmented,
+                b"message",
+            )
+            .unwrap();
+        assert!(received.ack.is_none());
+        assert_eq!(received.ack_timer, Some(TimerAction::Start { ticks: 20 }));
+
+        let timeout = machine.on_ack_timeout();
+        assert_eq!(timeout.ack.unwrap().cumulative_ack.value(), 0);
     }
 
     // ── Generic test functions (all reassemblers) ──

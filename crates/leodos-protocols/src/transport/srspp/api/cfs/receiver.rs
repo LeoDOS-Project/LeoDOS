@@ -12,10 +12,11 @@ use crate::network::NetworkWrite;
 use crate::network::spp::SequenceCount;
 use crate::transport::srspp::api::cfs::Clock;
 use crate::transport::srspp::machine::receiver::AckInfo;
-use crate::transport::srspp::machine::receiver::AckState;
 use crate::transport::srspp::machine::receiver::HandleResult;
 use crate::transport::srspp::machine::receiver::Reassembler;
 use crate::transport::srspp::machine::receiver::ReceiverConfig;
+use crate::transport::srspp::machine::receiver::ReceiverError;
+use crate::transport::srspp::machine::receiver::ReceiverMachine;
 use crate::transport::srspp::machine::receiver::TimerAction;
 use crate::transport::srspp::packet::SrsppAckPacket;
 use crate::transport::srspp::packet::SrsppDataPacket;
@@ -31,21 +32,14 @@ use super::TransportError;
 /// Buffer size for outgoing ACK packets.
 pub(super) const ACK_BUFFER_SIZE: usize = 32;
 
-/// Per-stream receiver state for a single remote sender.
+/// Receiver state for one incoming connection.
 pub(super) struct StreamState<R: Reassembler> {
-    pub(super) reassembler: R,
-    pub(super) ack_state: AckState,
+    pub(super) machine: ReceiverMachine<R>,
     pub(super) ack_deadline: Option<SysTime>,
     pub(super) progress_deadline: Option<SysTime>,
     /// Time when the receiver had accepted every packet through EOS.
     pub(super) closed_at: Option<SysTime>,
-    /// Sequence number of the EOS packet, once observed on the wire.
-    /// Set by [`process_eos`] and consumed by recv views to surface the
-    /// end-of-stream signal exactly once.
-    pub(super) eos_seq: Option<SequenceCount>,
     /// True once the EOS marker has been delivered to the consumer.
-    /// Prevents double-delivery of the synthetic empty message produced
-    /// by passing the EOS through [`Reassembler::handle_data`].
     pub(super) eos_observed: bool,
 }
 
@@ -57,8 +51,7 @@ pub(super) struct MultiReceiverState<E, R: Reassembler, const MAX_STREAMS: usize
     pub(super) error: Option<TransportError<E>>,
 }
 
-/// Feeds an incoming DATA packet into the matching per-source stream,
-/// creating one if needed, and applies the resulting ACK and timer updates.
+/// Processes an incoming data or end-of-stream packet.
 pub(super) async fn process_data<E, R, C, const MAX_STREAMS: usize>(
     state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS>>,
     ack_buffer: &mut [u8],
@@ -89,7 +82,9 @@ where
             );
             let seq = data.primary.sequence_count();
             let flags = data.primary.sequence_flag();
-            let result = drive_segment(state, connection, seq, flags, &data.payload)?;
+            let result = drive_machine(state, connection, |machine| {
+                machine.handle_data(seq, flags, &data.payload)
+            })?;
             record_closed_time(state, connection, now);
             drive_actions(state, ack_buffer, connection, result, clock, link).await
         }
@@ -103,35 +98,8 @@ where
             );
             let seq = eos.primary.sequence_count();
             let flags = eos.primary.sequence_flag();
-            // Record eos_seq before driving the segment so drive_segment
-            // can drain the synthetic empty message produced when
-            // expected_seq advances past the EOS slot.
-            state.with_mut(|s| {
-                if !s.streams.contains_key(&connection) {
-                    let _ = s.streams.insert(
-                        connection,
-                        StreamState {
-                            reassembler: R::new(),
-                            ack_state: AckState::new(&s.config, connection.sender()),
-                            ack_deadline: None,
-                            progress_deadline: None,
-                            closed_at: None,
-                            eos_seq: None,
-                            eos_observed: false,
-                        },
-                    );
-                }
-                if let Some(stream) = s.streams.get_mut(&connection) {
-                    if stream.eos_seq.is_none() {
-                        stream.eos_seq = Some(seq);
-                    }
-                }
-            });
-            // Feed an empty payload through the reassembler so the EOS
-            // sequence number advances expected_seq and gets ACKed; the
-            // resulting empty message is drained inside drive_segment so
-            // the consumer never observes it as a 0-byte data event.
-            let result = drive_segment(state, connection, seq, flags, &[])?;
+            let result =
+                drive_machine(state, connection, |machine| machine.handle_eos(seq, flags))?;
             record_closed_time(state, connection, now);
             drive_actions(state, ack_buffer, connection, result, clock, link).await
         }
@@ -139,74 +107,36 @@ where
     }
 }
 
-pub(super) fn seq_strictly_past(seq: u16, target: u16) -> bool {
-    SequenceCount::from(seq).is_after(SequenceCount::from(target))
-}
-
 pub(super) fn eos_reached<R: Reassembler>(stream: &StreamState<R>) -> bool {
-    let Some(eos) = stream.eos_seq else {
-        return false;
-    };
-    seq_strictly_past(stream.reassembler.expected_seq().value(), eos.value())
+    stream.machine.eos_reached()
 }
 
-/// Common path for routing an in-band segment (DATA payload or EOS
-/// marker) through the per-source reassembler and emitting the
-/// resulting ACK and timer actions.
-fn drive_segment<E, R, const MAX_STREAMS: usize>(
+/// Creates receiver state for a new connection and applies one machine event.
+fn drive_machine<E, R, F, const MAX_STREAMS: usize>(
     state: &SyncRefCell<MultiReceiverState<E, R, MAX_STREAMS>>,
     connection: Connection,
-    seq: SequenceCount,
-    flags: crate::network::spp::SequenceFlag,
-    payload: &[u8],
+    event: F,
 ) -> Result<HandleResult, TransportError<E>>
 where
     E: Clone,
     R: Reassembler,
+    F: FnOnce(&mut ReceiverMachine<R>) -> Result<HandleResult, ReceiverError>,
 {
     state.with_mut(|s| -> Result<HandleResult, TransportError<E>> {
         if !s.streams.contains_key(&connection) {
             let _ = s.streams.insert(
                 connection,
                 StreamState {
-                    reassembler: R::new(),
-                    ack_state: AckState::new(&s.config, connection.sender()),
+                    machine: ReceiverMachine::new(&s.config, connection.sender()),
                     ack_deadline: None,
                     progress_deadline: None,
                     closed_at: None,
-                    eos_seq: None,
                     eos_observed: false,
                 },
             );
         }
         if let Some(stream) = s.streams.get_mut(&connection) {
-            let before = stream.reassembler.expected_seq().value();
-            let outcome = stream.reassembler.handle_data(seq, flags, payload)?;
-            let after = stream.reassembler.expected_seq().value();
-
-            // If expected_seq just transitioned past the recorded EOS
-            // sequence, the reassembler produced (or just delivered)
-            // the synthetic empty message for the EOS slot — drain it
-            // here so the EOS event is surfaced exclusively via
-            // expected_seq state, never confused with a 0-byte DATA.
-            if let Some(eos) = stream.eos_seq {
-                let eos_raw = eos.value();
-                let was_past = seq_strictly_past(before, eos_raw);
-                let now_past = seq_strictly_past(after, eos_raw);
-                if !was_past && now_past && stream.reassembler.message_len() == Some(0) {
-                    if let Some((_, outcome)) = stream.reassembler.consume_message(|_| ())? {
-                        if !outcome.has_gap {
-                            stream.progress_deadline = None;
-                        }
-                    }
-                }
-            }
-
-            Ok(stream.ack_state.on_data(
-                outcome,
-                stream.reassembler.expected_seq(),
-                stream.reassembler.recv_bitmap(),
-            ))
+            Ok(event(&mut stream.machine)?)
         } else {
             Ok(HandleResult::default())
         }
@@ -283,10 +213,7 @@ where
         let result = state.with_mut(|s| {
             if let Some(stream) = s.streams.get_mut(&connection) {
                 stream.ack_deadline = None;
-                stream.ack_state.on_ack_timeout(
-                    stream.reassembler.expected_seq(),
-                    stream.reassembler.recv_bitmap(),
-                )
+                stream.machine.on_ack_timeout()
             } else {
                 HandleResult::default()
             }
@@ -310,8 +237,7 @@ where
         let result = state.with_mut(|s| -> Result<HandleResult, TransportError<E>> {
             if let Some(stream) = s.streams.get_mut(&connection) {
                 stream.progress_deadline = None;
-                let outcome = stream.reassembler.skip_gap()?;
-                Ok(stream.ack_state.on_gap_skip(outcome))
+                Ok(stream.machine.skip_gap()?)
             } else {
                 Ok(HandleResult::default())
             }
