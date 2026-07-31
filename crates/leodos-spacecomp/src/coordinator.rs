@@ -7,11 +7,11 @@ use core::cell::RefCell;
 use core::mem::size_of;
 
 use crate::job::Job;
+use crate::packet::encode_reducer_assignment;
 use crate::packet::AssignCollectorPayload;
 use crate::packet::AssignMapperPayload;
 use crate::packet::SpaceCompMessage;
 use crate::packet::SpaceCompMessageType;
-use crate::packet::encode_reducer_assignment;
 use crate::plan::Plan;
 use crate::plan::PlanLimits;
 use crate::readiness::AssignmentReadiness;
@@ -148,6 +148,7 @@ pub(crate) async fn start_next<
     >,
     buf: &mut [u8],
     shell: Shell,
+    time_s: u32,
     local_point: Point,
     local_addr: Address,
     local_messages: &RefCell<Vec<LocalMessage<LOCAL_BYTES>, MAX_LOCAL>>,
@@ -164,6 +165,7 @@ pub(crate) async fn start_next<
             endpoint,
             buf,
             shell,
+            time_s,
             local_point,
             local_addr,
             job.result_addr,
@@ -215,6 +217,7 @@ pub(crate) async fn start<
     >,
     buf: &mut [u8],
     shell: Shell,
+    time_s: u32,
     local_point: Point,
     local_addr: Address,
     result_addr: Address,
@@ -224,7 +227,9 @@ pub(crate) async fn start<
     job: Job,
 ) -> Result<AssignmentState, SpaceCompError> {
     let geo_aoi = job.geo_aoi();
-    let plan: Plan<MAX_SATELLITES> = job.plan(shell, local_point).map_err(SpaceCompError::Plan)?;
+    let plan: Plan<MAX_SATELLITES> = job
+        .plan(shell, local_point, time_s)
+        .map_err(SpaceCompError::Plan)?;
     plan.validate_limits(local_point, limits)
         .map_err(SpaceCompError::Plan)?;
     log!(

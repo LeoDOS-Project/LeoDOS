@@ -250,6 +250,9 @@ fn config_builds_torus_and_shell() {
         .num_sats(4)
         .altitude_m(550_000.0)
         .inclination_deg(53.0)
+        .phasing(2.0)
+        .initial_raan_deg(15.0)
+        .reference_time_s(100)
         .apid(Apid::new(0x42).unwrap())
         .rto_ms(250)
         .router_send_topic(0x1801)
@@ -265,4 +268,7 @@ fn config_builds_torus_and_shell() {
     assert_eq!(shell.torus.num_sats, 4);
     assert_eq!(shell.altitude_m, 550_000.0);
     assert!((shell.inclination_rad - 53.0_f32.to_radians()).abs() < 0.001);
+    assert_eq!(shell.phasing, 2.0);
+    assert!((shell.initial_raan_rad - 15.0_f32.to_radians()).abs() < 0.001);
+    assert_eq!(shell.reference_time_s, 100);
 }

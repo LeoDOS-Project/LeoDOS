@@ -15,6 +15,12 @@ pub struct SpaceCompConfig {
     pub altitude_m: f32,
     /// Orbital inclination in degrees.
     pub inclination_deg: f32,
+    /// Walker Delta phasing parameter F.
+    pub phasing: f32,
+    /// RAAN of the first orbital plane in degrees at the reference time.
+    pub initial_raan_deg: f32,
+    /// Mission elapsed time when the configured orbital positions apply.
+    pub reference_time_s: u32,
     /// APID for SpaceCoMP messages.
     pub apid: Apid,
     /// Retransmission timeout in milliseconds.
@@ -31,8 +37,15 @@ impl SpaceCompConfig {
         Torus::new(self.num_orbits, self.num_sats)
     }
 
-    /// Returns the orbital shell (torus + altitude + inclination).
+    /// Returns the configured orbital shell.
     pub fn shell(&self) -> Shell {
-        Shell::new(self.torus(), self.altitude_m, self.inclination_deg)
+        Shell::new(
+            self.torus(),
+            self.altitude_m,
+            self.inclination_deg,
+            self.phasing,
+            self.initial_raan_deg,
+            self.reference_time_s,
+        )
     }
 }

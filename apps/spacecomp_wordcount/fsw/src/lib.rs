@@ -65,6 +65,17 @@ the quick dog chased the lazy fox home";
 const NUM_SATS: u8 = bindings::SPACECOMP_WORDCOUNT_NUM_SATS as u8;
 const MAX_CHUNK: usize = 256;
 const MAX_RECORD_BATCH: usize = 500;
+type WordCounts = FnvIndexMap<[u8; 16], u32, 64>;
+
+fn add_word(counts: &mut WordCounts, word: &[u8]) -> Result<(), SpaceCompError> {
+    let key = WordCount::new(word, 1).word;
+    counts
+        .entry(key)
+        .and_modify(|count| *count += 1)
+        .or_insert(1)
+        .map_err(|_| SpaceCompError::QueueFull)?;
+    Ok(())
+}
 
 fn partition_text(partition_id: u8, partition_count: u8) -> &'static [u8] {
     if partition_count == 0 || partition_id >= partition_count {
@@ -144,25 +155,35 @@ impl SpaceComp for WordCount2 {
     }
 
     async fn map(&self, mut rx: impl Rx, mut tx: impl Tx) -> Result<(), SpaceCompError> {
-        let mut counts: FnvIndexMap<[u8; 16], u32, 64> = FnvIndexMap::new();
+        let mut counts = WordCounts::new();
         let mut recv_buf = [0u8; 512];
+        let mut pending_word = [0u8; 16];
+        let mut pending_len = 0usize;
+        let mut word_too_long = false;
         let mut words = 0usize;
         let mut bytes = 0usize;
         while let Some(item) = rx.recv(&mut recv_buf).await {
             let len = item?;
             bytes += len;
-            for word in recv_buf[..len].split(|&b| b == b' ' || b == b'\n' || b == b'\t') {
-                if word.is_empty() || word.len() > 16 {
-                    continue;
+            for &byte in &recv_buf[..len] {
+                if byte.is_ascii_whitespace() {
+                    if pending_len != 0 && !word_too_long {
+                        add_word(&mut counts, &pending_word[..pending_len])?;
+                        words += 1;
+                    }
+                    pending_len = 0;
+                    word_too_long = false;
+                } else if pending_len < pending_word.len() {
+                    pending_word[pending_len] = byte;
+                    pending_len += 1;
+                } else {
+                    word_too_long = true;
                 }
-                let key = WordCount::new(word, 1).word;
-                counts
-                    .entry(key)
-                    .and_modify(|c| *c += 1)
-                    .or_insert(1)
-                    .map_err(|_| SpaceCompError::QueueFull)?;
-                words += 1;
             }
+        }
+        if pending_len != 0 && !word_too_long {
+            add_word(&mut counts, &pending_word[..pending_len])?;
+            words += 1;
         }
         let mut output_buf = [0u8; MAX_RECORD_BATCH];
         let mut writer = tx.batched::<WordCount>(&mut output_buf);
@@ -231,8 +252,11 @@ fn run_app() -> ! {
             SpaceCompConfig::builder()
                 .num_orbits(bindings::SPACECOMP_WORDCOUNT_NUM_ORBITS as u8)
                 .num_sats(NUM_SATS)
-                .altitude_m(550_000.0)
-                .inclination_deg(87.0)
+                .altitude_m(bindings::SPACECOMP_WORDCOUNT_ALTITUDE_M as f32)
+                .inclination_deg(bindings::SPACECOMP_WORDCOUNT_INCLINATION_DEG as f32)
+                .phasing(bindings::SPACECOMP_WORDCOUNT_PHASING as f32)
+                .initial_raan_deg(bindings::SPACECOMP_WORDCOUNT_INITIAL_RAAN_DEG as f32)
+                .reference_time_s(bindings::SPACECOMP_WORDCOUNT_REFERENCE_TIME_S)
                 .apid(Apid::new(bindings::SPACECOMP_WORDCOUNT_APID as u16).unwrap())
                 .rto_ms(1000)
                 .router_send_topic(bindings::ROUTER_SEND_TOPICID as u16)

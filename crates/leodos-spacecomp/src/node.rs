@@ -15,7 +15,7 @@ use leodos_libcfs::error::CfsError;
 use leodos_libcfs::join;
 use leodos_libcfs::log;
 use leodos_libcfs::runtime::scope::Scope;
-use leodos_libcfs::runtime::select_either::{Either, select_either};
+use leodos_libcfs::runtime::select_either::{select_either, Either};
 
 use crate::job::Job;
 use crate::packet::AssignCollectorPayload;
@@ -56,6 +56,8 @@ use leodos_protocols::transport::srspp::machine::receiver::ReceiverConfig;
 use leodos_protocols::transport::srspp::machine::sender::SenderConfig;
 use leodos_protocols::transport::srspp::packet::SrsppDataPacket;
 use leodos_protocols::transport::srspp::rto::FixedRto;
+use leodos_protocols::utils::clock::Clock as ProtocolClock;
+use leodos_protocols::utils::clock::MetClock;
 use zerocopy::IntoBytes;
 
 use crate::SpaceCompConfig;
@@ -498,6 +500,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
         let mut app = (app_fn)()?;
         app.init()?;
         let shell = config.shell();
+        let planning_clock = MetClock::new();
         let mut recv_buf = [0u8; REASSEMBLY_BUF];
         let mut msg_buf = [0u8; SpaceCompMessage::MAX_ASSIGN_SIZE];
 
@@ -659,7 +662,6 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                     continue;
                 };
                 let job_id = msg.job_id();
-
                 if !from_local && matches!(message_type, SpaceCompMessageType::JobResult) {
                     let Some(connection_id) = connection_id else {
                         continue;
@@ -709,6 +711,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 &endpoint,
                                 &mut msg_buf,
                                 shell,
+                                planning_clock.now(),
                                 point,
                                 address,
                                 &local_messages,
@@ -1028,6 +1031,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 &endpoint,
                                 &mut msg_buf,
                                 shell,
+                                planning_clock.now(),
                                 point,
                                 address,
                                 &local_messages,
@@ -1071,6 +1075,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                                 &endpoint,
                                 &mut msg_buf,
                                 shell,
+                                planning_clock.now(),
                                 point,
                                 address,
                                 &local_messages,

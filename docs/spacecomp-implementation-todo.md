@@ -286,18 +286,17 @@ every satellite. It includes the orbital-plane count, satellites per plane,
 altitude, inclination, phasing, initial RAAN, and a reference time. Planning and
 routing use the current time relative to that reference.
 
-`SpaceCompConfig` and `Shell` currently include only the orbital-plane count,
-satellites per plane, altitude, and inclination. Projection assumes zero
-phasing and zero initial RAAN, while plan construction projects the AOI using
-the constellation position at time zero. The SpaceCoMP app and router also
-construct their constellation descriptions separately.
+`SpaceCompConfig` and the router table now contain every parameter in this
+configuration. Planning and routing construct the same `Shell` representation
+from those parameters and use cFE mission elapsed time relative to the configured
+reference time.
 
-- [ ] Add phasing, initial RAAN, and reference time to the constellation
+- [x] Add phasing, initial RAAN, and reference time to the constellation
   configuration.
-- [ ] Supply the current synchronized time when planning a job.
-- [ ] Project the AOI using the constellation position at that time.
-- [ ] Use the same constellation configuration for planning and routing.
-- [ ] Test nonzero phasing and initial RAAN at several times.
+- [x] Supply the current synchronized time when planning a job.
+- [x] Project the AOI using the constellation position at that time.
+- [x] Use the same constellation representation for planning and routing.
+- [x] Test nonzero phasing and initial RAAN at several times.
 
 ## Transfer Frames
 

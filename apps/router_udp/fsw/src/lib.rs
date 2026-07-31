@@ -52,6 +52,8 @@ const DEFAULT_NUM_SATS: u8 = bindings::ROUTER_NUM_SATS as u8;
 const DEFAULT_ALTITUDE_M: f32 = 550_000.0;
 const DEFAULT_INCLINATION_DEG: f32 = 87.0;
 const DEFAULT_PHASING: f32 = 1.0;
+const DEFAULT_INITIAL_RAAN_DEG: f32 = 0.0;
+const DEFAULT_REFERENCE_TIME_S: u32 = 1_000;
 
 const LOCALHOST: &str = "127.0.0.1";
 const PORT_BASE: u16 = 6000;
@@ -102,10 +104,12 @@ struct RouterGroundTable {
     _pad0: [u8; 2],
     altitude_m: f32,
     inclination_deg: f32,
-    /// Walker phasing parameter F (real-valued; integer in classic
-    /// Walker convention but leo-viz lets it slide). Not consumed
-    /// by the router today — cFS has no orbital propagator.
+    /// Walker phasing parameter F.
     phasing: f32,
+    /// RAAN of the first orbital plane at the reference time.
+    initial_raan_deg: f32,
+    /// Mission elapsed time when the configured orbital positions apply.
+    reference_time_s: u32,
     count: u8,
     _pad1: [u8; 3],
     entries: [RouterGroundEntry; ROUTER_GROUND_MAX_STATIONS],
@@ -127,6 +131,8 @@ impl Default for RouterGroundTable {
             altitude_m: DEFAULT_ALTITUDE_M,
             inclination_deg: DEFAULT_INCLINATION_DEG,
             phasing: DEFAULT_PHASING,
+            initial_raan_deg: DEFAULT_INITIAL_RAAN_DEG,
+            reference_time_s: DEFAULT_REFERENCE_TIME_S,
             count: 0,
             _pad1: [0; 3],
             entries: [RouterGroundEntry {
@@ -335,7 +341,14 @@ pub extern "C" fn ROUTER_AppMain() {
         }
         let config = ground_table.get_or_default();
         let torus = Torus::new(config.num_orbs, config.num_sats);
-        let shell = Shell::new(torus, config.altitude_m, config.inclination_deg);
+        let shell = Shell::new(
+            torus,
+            config.altitude_m,
+            config.inclination_deg,
+            config.phasing,
+            config.initial_raan_deg,
+            config.reference_time_s,
+        );
         let num_sats = config.num_sats;
 
         let scid = SpacecraftId::new(system::get_spacecraft_id());
@@ -353,7 +366,6 @@ pub extern "C" fn ROUTER_AppMain() {
                 LatLon::new(entry.lat_deg, entry.lon_deg),
             );
         }
-
         let pool = MemPool::new(POOL_STORAGE.take()?, false)?;
 
         let mut router: Router<'_, _, _, _, _, _, 2048> = Router::builder()

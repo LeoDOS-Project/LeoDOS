@@ -1,8 +1,8 @@
 //! Solver trait for the linear sum assignment problem.
 //!
-//! Given an N×N cost matrix where `matrix[i][j]` is the cost of assigning task `i`
-//! to processor `j`, find an assignment that minimizes total cost. Each task must
-//! be assigned to exactly one processor and vice versa.
+//! Given the cost of assigning each task to each processor, find an assignment
+//! that minimizes total cost. Each task must be assigned to exactly one
+//! processor and vice versa.
 //!
 //! Different algorithms (Hungarian, Jonker-Volgenant, Auction) can implement this
 //! trait, allowing users to swap solvers without changing the rest of their code.
@@ -16,11 +16,13 @@ use heapless::Vec;
 
 /// Solver for the linear sum assignment problem.
 ///
-/// Implementations take an N×N cost matrix and return an assignment where
-/// `result[task]` is the processor assigned to that task.
+/// Implementations evaluate costs through a function and return an assignment
+/// where `result[task]` is the processor assigned to that task.
 pub trait Solver<C, const N: usize> {
     /// Solves the assignment problem and returns task-to-processor mapping.
-    fn solve(&mut self, matrix: &[[C; N]; N], size: usize) -> Vec<usize, N>;
+    fn solve<F>(&mut self, size: usize, cost: F) -> Vec<usize, N>
+    where
+        F: Fn(usize, usize) -> C;
 }
 
 /// Trait for types that have a maximum value, used as infinity in algorithms.

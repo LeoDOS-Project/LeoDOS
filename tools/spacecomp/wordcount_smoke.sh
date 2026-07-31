@@ -10,7 +10,7 @@ COORD_ORB="${COORD_ORB:-0}"
 COORD_SAT="${COORD_SAT:-0}"
 GW_ORB="${GW_ORB:-$COORD_ORB}"
 GW_SAT="${GW_SAT:-$COORD_SAT}"
-DEMO_MET_S="${DEMO_MET_S:-1001000}"
+DEMO_MET_S="${DEMO_MET_S:-1000}"
 
 ROOT="${ROOT:-/cFS}"
 EXE_DIR="${EXE_DIR:-$ROOT/build/exe/cpu1}"
@@ -34,6 +34,7 @@ import sys
 num_orbits = int(sys.argv[1])
 sats_per_orbit = int(sys.argv[2])
 time_s = float(sys.argv[3])
+reference_time_s = int(sys.argv[3])
 output = sys.argv[4]
 
 earth_radius_m = 6_371_000.0
@@ -43,8 +44,9 @@ mu = 3.986e14
 
 r = earth_radius_m + altitude_m
 period_s = 2.0 * math.pi * math.sqrt((r * r * r) / mu)
-true_anomaly = 2.0 * math.pi * time_s / period_s
-earth_angle = 2.0 * math.pi * time_s / 86_164.1
+elapsed_time_s = time_s - reference_time_s
+true_anomaly = 2.0 * math.pi * elapsed_time_s / period_s
+earth_angle = 2.0 * math.pi * elapsed_time_s / 86_164.1
 
 x_eci = r * math.cos(true_anomaly)
 y_eci = r * math.cos(inclination_rad) * math.sin(true_anomaly)
@@ -58,12 +60,14 @@ station_lat = math.degrees(math.asin(z / r))
 station_lon = math.degrees(math.atan2(y, x))
 
 blob = struct.pack(
-    "<BB2xfffB3x",
+    "<BB2xffffIB3x",
     num_orbits,
     sats_per_orbit,
     550_000.0,
     87.0,
     1.0,
+    0.0,
+    reference_time_s,
     1,
 )
 

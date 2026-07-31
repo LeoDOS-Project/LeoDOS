@@ -29,18 +29,10 @@ impl<const N: usize> GatewayTable<N> {
     ///
     /// Returns `None` if the station ID is unknown or no
     /// satellite has LOS.
-    pub fn gateway(
-        &self,
-        shell: &Shell,
-        station: u8,
-        time_s: u32,
-    ) -> Option<Point> {
-        let (_, pos) = self
-            .stations
-            .iter()
-            .find(|(id, _)| *id == station)?;
+    pub fn gateway(&self, shell: &Shell, station: u8, time_s: u32) -> Option<Point> {
+        let (_, pos) = self.stations.iter().find(|(id, _)| *id == station)?;
         let proj = Projection::new(*shell);
-        proj.find_gateway(*pos, time_s as f32, self.min_elevation_deg)
+        proj.find_gateway(*pos, time_s, self.min_elevation_deg)
     }
 }
 
@@ -52,7 +44,7 @@ mod tests {
     #[test]
     fn gateway_for_known_station() {
         let torus = Torus::new(20, 72);
-        let shell = Shell::new(torus, 550_000.0, 87.0);
+        let shell = Shell::new(torus, 550_000.0, 87.0, 0.0, 0.0, 0);
 
         let mut table = GatewayTable::<4>::new(5.0);
         table.add_station(0, LatLon::new(0.0, 0.0));
@@ -64,7 +56,7 @@ mod tests {
     #[test]
     fn gateway_for_unknown_station() {
         let torus = Torus::new(20, 72);
-        let shell = Shell::new(torus, 550_000.0, 87.0);
+        let shell = Shell::new(torus, 550_000.0, 87.0, 0.0, 0.0, 0);
 
         let table = GatewayTable::<4>::new(5.0);
         let gw = table.gateway(&shell, 99, 0);

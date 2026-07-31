@@ -6,7 +6,7 @@
 //! task.
 //!
 //! Time complexity: O(n³) worst case, but typically faster than Hungarian in practice.
-//! Space complexity: O(n) working arrays + O(n²) input matrix.
+//! Space complexity: O(n) working arrays.
 //!
 //! The algorithm maintains node prices v[j]. The reduced cost of pair (i,j) is
 //! cost[i][j] - v[j]. For each unassigned task, it finds the shortest path to an unassigned
@@ -80,22 +80,31 @@ where
     C: Copy + Default + Ord + Add<Output = C> + Sub<Output = C> + Bounded,
 {
     /// Initializes node prices v[j] as the minimum cost to assign any task to node j.
-    fn init_node_prices(&mut self, cost: &[[C; N]; N], n: usize) {
+    fn init_node_prices<F>(&mut self, cost: &F, n: usize)
+    where
+        F: Fn(usize, usize) -> C,
+    {
         for node in 0..n {
             self.v[node] = (0..n)
-                .map(|task| cost[task][node])
+                .map(|task| cost(task, node))
                 .min()
                 .unwrap_or(C::default());
         }
     }
 
     /// Returns the reduced cost for pair (task, node): cost - v[node].
-    fn reduced_cost(&self, cost: &[[C; N]; N], task: usize, node: usize) -> C {
-        cost[task][node] - self.v[node]
+    fn reduced_cost<F>(&self, cost: &F, task: usize, node: usize) -> C
+    where
+        F: Fn(usize, usize) -> C,
+    {
+        cost(task, node) - self.v[node]
     }
 
     /// Initializes distances from source task using reduced costs.
-    fn init_distances_from_task(&mut self, cost: &[[C; N]; N], task: usize, n: usize) {
+    fn init_distances_from_task<F>(&mut self, cost: &F, task: usize, n: usize)
+    where
+        F: Fn(usize, usize) -> C,
+    {
         for node in 0..n {
             self.dist[node] = self.reduced_cost(cost, task, node);
             self.pred_task[node] = task;
@@ -120,7 +129,10 @@ where
     }
 
     /// Relaxes edges from a task, updating dist[node] if a shorter path is found.
-    fn relax_edges_from_task(&mut self, cost: &[[C; N]; N], task: usize, base_dist: C, n: usize) {
+    fn relax_edges_from_task<F>(&mut self, cost: &F, task: usize, base_dist: C, n: usize)
+    where
+        F: Fn(usize, usize) -> C,
+    {
         for node in 0..n {
             if self.scanned[node] {
                 continue;
@@ -174,13 +186,16 @@ impl<C, const N: usize> Solver<C, N> for JonkerVolgenant<C, N>
 where
     C: Copy + Default + Ord + Add<Output = C> + Sub<Output = C> + Bounded,
 {
-    fn solve(&mut self, cost: &[[C; N]; N], n: usize) -> Vec<usize, N> {
+    fn solve<F>(&mut self, n: usize, cost: F) -> Vec<usize, N>
+    where
+        F: Fn(usize, usize) -> C,
+    {
         self.reset_matching(n);
-        self.init_node_prices(cost, n);
+        self.init_node_prices(&cost, n);
 
         for task in 0..n {
             self.reset_search_state(n);
-            self.init_distances_from_task(cost, task, n);
+            self.init_distances_from_task(&cost, task, n);
 
             let mut sink = UNASSIGNED;
             let mut min_dist = C::default();
@@ -198,7 +213,7 @@ where
                     break;
                 }
 
-                self.relax_edges_from_task(cost, self.task_for_node[node], min_dist, n);
+                self.relax_edges_from_task(&cost, self.task_for_node[node], min_dist, n);
             }
 
             self.update_node_prices(min_dist, sink, n);
@@ -222,15 +237,10 @@ mod tests {
 
     #[test]
     fn test_3x3() {
-        let cost: [[u32; 4]; 4] = [
-            [10, 5, 13, 0],
-            [3, 9, 18, 0],
-            [18, 7, 2, 0],
-            [0, 0, 0, 0],
-        ];
+        let cost: [[u32; 4]; 4] = [[10, 5, 13, 0], [3, 9, 18, 0], [18, 7, 2, 0], [0, 0, 0, 0]];
 
         let mut solver = JonkerVolgenant::<u32, 4>::new();
-        let result = solver.solve(&cost, 3);
+        let result = solver.solve(3, |i, j| cost[i][j]);
 
         assert_eq!(result.len(), 3);
         let total: u32 = result.iter().enumerate().map(|(i, &j)| cost[i][j]).sum();
@@ -239,15 +249,10 @@ mod tests {
 
     #[test]
     fn test_diagonal_optimal() {
-        let cost: [[u32; 4]; 4] = [
-            [0, 1, 1, 0],
-            [1, 0, 1, 0],
-            [1, 1, 0, 0],
-            [0, 0, 0, 0],
-        ];
+        let cost: [[u32; 4]; 4] = [[0, 1, 1, 0], [1, 0, 1, 0], [1, 1, 0, 0], [0, 0, 0, 0]];
 
         let mut solver = JonkerVolgenant::<u32, 4>::new();
-        let result = solver.solve(&cost, 3);
+        let result = solver.solve(3, |i, j| cost[i][j]);
 
         let total: u32 = result.iter().enumerate().map(|(i, &j)| cost[i][j]).sum();
         assert_eq!(total, 0);
@@ -255,15 +260,10 @@ mod tests {
 
     #[test]
     fn test_2x2() {
-        let cost: [[u32; 4]; 4] = [
-            [1, 2, 0, 0],
-            [3, 4, 0, 0],
-            [0, 0, 0, 0],
-            [0, 0, 0, 0],
-        ];
+        let cost: [[u32; 4]; 4] = [[1, 2, 0, 0], [3, 4, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
 
         let mut solver = JonkerVolgenant::<u32, 4>::new();
-        let result = solver.solve(&cost, 2);
+        let result = solver.solve(2, |i, j| cost[i][j]);
 
         assert_eq!(result.len(), 2);
         let total: u32 = result.iter().enumerate().map(|(i, &j)| cost[i][j]).sum();
@@ -284,14 +284,18 @@ mod tests {
         ];
 
         let mut jv = JonkerVolgenant::<u32, 8>::new();
-        let result_jv = jv.solve(&cost, 5);
+        let result_jv = jv.solve(5, |i, j| cost[i][j]);
 
         let mut hungarian = crate::plan::Hungarian::<u32, 8>::new();
-        let result_h = hungarian.solve(&cost, 5);
+        let result_h = hungarian.solve(5, |i, j| cost[i][j]);
 
         let total_jv: u32 = result_jv.iter().enumerate().map(|(i, &j)| cost[i][j]).sum();
         let total_h: u32 = result_h.iter().enumerate().map(|(i, &j)| cost[i][j]).sum();
 
-        assert_eq!(total_jv, total_h, "JV={} vs Hungarian={}", total_jv, total_h);
+        assert_eq!(
+            total_jv, total_h,
+            "JV={} vs Hungarian={}",
+            total_jv, total_h
+        );
     }
 }

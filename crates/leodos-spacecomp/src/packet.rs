@@ -795,17 +795,14 @@ mod tests {
 
     #[test]
     fn reducer_assignments_keep_the_ground_result_address_for_both_placement_policies() {
-        let shell = Shell::new(Torus::new(20, 72), 550_000.0, 87.0);
+        let shell = Shell::new(Torus::new(20, 72), 550_000.0, 87.0, 0.0, 0.0, 0);
         let line_of_sight = Point::new(0, 36);
         let ground_addr = Address::ground(7);
         let mut reducers = [Point::new(0, 0); 2];
 
-        for (index, placement) in [
-            ReducerPlacement::CenterOfAoi,
-            ReducerPlacement::LineOfSight,
-        ]
-        .into_iter()
-        .enumerate()
+        for (index, placement) in [ReducerPlacement::CenterOfAoi, ReducerPlacement::LineOfSight]
+            .into_iter()
+            .enumerate()
         {
             let job = crate::job::Job::builder()
                 .geo_aoi(GeoAoi::new(
@@ -815,17 +812,13 @@ mod tests {
                 .data_volume_bytes(1_000_000)
                 .reducer_placement(placement)
                 .build();
-            let plan = job.plan::<64>(shell, line_of_sight).unwrap();
+            let plan = job.plan::<64>(shell, line_of_sight, 0).unwrap();
             reducers[index] = plan.reducer;
 
             let mut buffer = [0u8; SpaceCompMessage::MAX_ASSIGN_SIZE];
-            let message = encode_reducer_assignment(
-                &mut buffer,
-                42,
-                ground_addr,
-                plan.mappers.len() as u8,
-            )
-            .unwrap();
+            let message =
+                encode_reducer_assignment(&mut buffer, 42, ground_addr, plan.mappers.len() as u8)
+                    .unwrap();
             let payload: AssignReducerPayload =
                 message.parse_payload(ParseError::AssignReducer).unwrap();
 

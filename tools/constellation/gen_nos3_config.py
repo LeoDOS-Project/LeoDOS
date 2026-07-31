@@ -279,12 +279,14 @@ def write_router_ground_table(
         raise ValueError("station id must fit in uint8")
 
     blob = struct.pack(
-        "<BB2xfffB3x",
+        "<BB2xffffIB3x",
         num_orbits,
         sats_per_orbit,
         550_000.0,
         87.0,
         1.0,
+        0.0,
+        0,
         1,
     )
     entries = [(station_id, station_lat, station_lon)]

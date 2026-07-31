@@ -15,9 +15,9 @@ pub use assignment::hungarian::Hungarian;
 pub use assignment::lapjv::JonkerVolgenant;
 pub use assignment::{Bounded, Solver};
 pub use cost::hop_distance;
-pub use distance::CostModel;
 pub use distance::manhattan::ManhattanCost;
 pub use distance::spacecomp::SpaceCompCost;
+pub use distance::CostModel;
 pub use leodos_protocols::network::isl::aoi::Aoi;
 
 use heapless::Vec;
@@ -212,16 +212,17 @@ impl Job {
         &self,
         shell: Shell,
         los_node: Point,
+        time_s: u32,
     ) -> Result<Plan<N>, &'static str> {
         let projection = Projection::new(shell);
 
-        let all_covering: Vec<Point, N> = projection.satellites_in_geo_aoi(&self.geo_aoi());
+        let all_covering: Vec<Point, N> = projection.satellites_in_geo_aoi(&self.geo_aoi(), time_s);
         if all_covering.is_empty() {
             return Err("no satellites cover the AOI");
         }
 
         let collectors = if self.ascending_only() {
-            filter_ascending(shell, &all_covering)
+            filter_ascending(&projection, &all_covering, time_s)
         } else {
             all_covering
         };
@@ -230,7 +231,7 @@ impl Job {
         }
 
         let grid_aoi = projection
-            .geo_to_grid_aoi(&self.geo_aoi())
+            .geo_to_grid_aoi(&self.geo_aoi(), time_s)
             .ok_or("failed to compute grid AOI")?;
 
         let candidate_mappers = select_mappers::<N>(shell, &grid_aoi);
@@ -266,11 +267,14 @@ impl Job {
     }
 }
 
-fn filter_ascending<const N: usize>(shell: Shell, points: &Vec<Point, N>) -> Vec<Point, N> {
-    let half = shell.torus.num_orbs / 2;
+fn filter_ascending<const N: usize>(
+    projection: &Projection,
+    points: &Vec<Point, N>,
+    time_s: u32,
+) -> Vec<Point, N> {
     let mut result = Vec::new();
     for &point in points {
-        if point.orb < half {
+        if projection.is_ascending(point, time_s) {
             if result.push(point).is_err() {
                 break;
             };
@@ -311,21 +315,20 @@ fn solve_assignment<const N: usize>(
         ..Default::default()
     };
 
-    let mut cost_matrix = [[0i128; MAX]; MAX];
-    for (i, &collector) in collectors.iter().enumerate() {
-        for (j, &mapper) in mappers.iter().enumerate() {
-            cost_matrix[i][j] = cost_model.cost(&shell.torus, collector, mapper) as i128;
-        }
-    }
+    let cost = |collector: usize, mapper: usize| {
+        collectors.get(collector).map_or(0, |&point| {
+            cost_model.cost(&shell.torus, point, mappers[mapper]) as i128
+        })
+    };
 
     let raw = match job.solver() {
         AssignmentSolver::Hungarian => {
             let mut s = Hungarian::<i128, MAX>::new();
-            s.solve(&cost_matrix, mappers.len())
+            s.solve(mappers.len(), cost)
         }
         AssignmentSolver::JonkerVolgenant => {
             let mut s = JonkerVolgenant::<i128, MAX>::new();
-            s.solve(&cost_matrix, mappers.len())
+            s.solve(mappers.len(), cost)
         }
     };
 
@@ -365,11 +368,12 @@ fn solve_assignment<const N: usize>(
 mod tests {
     use super::*;
     use leodos_protocols::network::isl::geo::{GeoAoi, LatLon};
+    use leodos_protocols::network::isl::projection::Projection;
     use leodos_protocols::network::isl::torus::Torus;
 
     fn test_shell() -> Shell {
         let torus = Torus::new(20, 72);
-        Shell::new(torus, 550_000.0, 87.0)
+        Shell::new(torus, 550_000.0, 87.0, 0.0, 0.0, 0)
     }
 
     #[test]
@@ -399,7 +403,7 @@ mod tests {
         }
 
         let mut solver = Hungarian::<u32, 8>::new();
-        let assignment = solver.solve(&matrix, 4);
+        let assignment = solver.solve(4, |i, j| matrix[i][j]);
 
         assert_eq!(assignment.len(), 4);
 
@@ -428,7 +432,7 @@ mod tests {
         }
 
         let mut solver = Hungarian::<u32, 4>::new();
-        let assignment = solver.solve(&matrix, 3);
+        let assignment = solver.solve(3, |i, j| matrix[i][j]);
 
         let total: u32 = assignment
             .iter()
@@ -451,7 +455,7 @@ mod tests {
             .data_volume_bytes(1_000_000)
             .build();
 
-        let result = job.plan::<64>(shell, Point::new(0, 0));
+        let result = job.plan::<64>(shell, Point::new(0, 0), 0);
         assert!(result.is_ok(), "plan failed: {:?}", result.err());
 
         let p = result.unwrap();
@@ -465,8 +469,26 @@ mod tests {
     }
 
     #[test]
+    fn plan_projects_the_aoi_at_the_supplied_time() {
+        let shell = Shell::new(Torus::new(4, 8), 550_000.0, 87.0, 2.0, 30.0, 1_000);
+        let target = Point::new(0, 0);
+        let position = Projection::new(shell).nadir(target, 1_600);
+        let job = Job::builder()
+            .geo_aoi(GeoAoi::new(
+                LatLon::new(position.lat_deg + 2.0, position.lon_deg - 2.0),
+                LatLon::new(position.lat_deg - 2.0, position.lon_deg + 2.0),
+            ))
+            .data_volume_bytes(1_000)
+            .build();
+
+        let plan = job.plan::<64>(shell, target, 1_600).unwrap();
+
+        assert!(plan.collectors.contains(&target));
+    }
+
+    #[test]
     fn test_assignment_considers_all_mapper_candidates() {
-        let shell = Shell::new(Torus::new(8, 8), 550_000.0, 87.0);
+        let shell = Shell::new(Torus::new(8, 8), 550_000.0, 87.0, 0.0, 0.0, 0);
         let collectors: Vec<Point, 4> =
             Vec::from_slice(&[Point::new(0, 0), Point::new(0, 1)]).unwrap();
         let candidates: Vec<Point, 4> = Vec::from_slice(&[
@@ -635,7 +657,7 @@ mod tests {
 
         let los = Point::new(0, 36);
 
-        let center_plan = job.plan::<64>(shell, los).unwrap();
+        let center_plan = job.plan::<64>(shell, los, 0).unwrap();
         let los_job = Job::builder()
             .geo_aoi(GeoAoi::new(
                 LatLon::new(10.0, -5.0),
@@ -644,7 +666,7 @@ mod tests {
             .data_volume_bytes(1_000_000)
             .reducer_placement(ReducerPlacement::LineOfSight)
             .build();
-        let los_plan = los_job.plan::<64>(shell, los).unwrap();
+        let los_plan = los_job.plan::<64>(shell, los, 0).unwrap();
 
         assert!(
             center_plan.estimated_cost <= los_plan.estimated_cost,

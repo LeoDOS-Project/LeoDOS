@@ -1468,12 +1468,11 @@ mission may deliver an updated table with a file-delivery protocol such as CFDP
 
 The underlying routing algorithm of the router can be configured based on the
 mission requirements. By default, the router uses a distance-minimizing
-algorithm that accounts for the constellation geometry, orbital inclination,
-and current time. It favors cross-plane links near the poles, where adjacent
-orbital planes are closer. LeoDOS also provides a Manhattan routing algorithm,
-which selects a shortest route through the constellation grid without
-considering physical link distance. Custom routing algorithms may also be
-defined.
+algorithm that accounts for the constellation geometry and current time. It
+favors cross-plane links near the poles, where adjacent orbital planes are
+closer. LeoDOS also provides a Manhattan routing algorithm, which selects a
+shortest route through the constellation grid without considering physical
+link distance. Custom routing algorithms may also be defined.
 
 \subsection{Flow Control}
 
@@ -1662,7 +1661,9 @@ A deployed router app can pass packets through the data-link and coding layers
 described in Section~\ref{sec:protocols} before they reach the mission hardware.
 The router uses a routing table that is implemented as a cFE table, a
 configuration file loaded separately from the app binary. cFE Table Services
-lets the router replace the routing table while the app is running.
+lets the router replace the routing table while the app is running. The table
+contains the constellation configuration and the position of each ground
+station.
 \item Mission-specific SpaceCoMP app -- contains the SpaceCoMP application logic
 for the mission. A WordCount demo can be viewed in
 \githubdir{apps/spacecomp_wordcount/}.
@@ -1788,6 +1789,10 @@ waiting to be assigned and an \code{AssignmentState} for the job currently
 being assigned. It also records the jobs for which this satellite is currently
 acting as a Collector, Mapper, or Reducer and executes the corresponding
 application methods asynchronously.
+\code{SpaceCompConfig} contains the constellation configuration used for
+planning. When a submitted job is planned, \code{SpaceCompNode} reads the
+current mission elapsed time and projects the AOI using the constellation
+position at that time.
 
 \code{SpaceCompNode} uses an \code{SrsppEndpoint} to exchange SpaceComp
 messages with other satellites and ground stations. The endpoint provides an
@@ -1962,8 +1967,8 @@ reads the startup file and loads the apps listed there.
 
 Startup files list the apps that cFE should load. Configuration is a separate
 step: apps that need configuration load cFE tables after they start. In the
-SpaceCoMP simulation, the router app loads a table with the constellation size
-and ground-station positions before it starts routing packets.
+SpaceCoMP simulation, the router app loads a table with the constellation
+configuration and ground-station positions before it starts routing packets.
 
 Because the apps are running under cFS, cFE and OSAL services are available in
 the simulation. cFS logs show app startup, C/Rust linking problems, cFS service
