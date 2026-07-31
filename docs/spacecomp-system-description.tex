@@ -1777,24 +1777,21 @@ cFS Rust wrapper & \githubfile{crates/leodos-libcfs/src/lib.rs} \\
 LeoDOS implements SpaceCoMP in \githubdir{crates/leodos-spacecomp/} using the
 \code{SpaceCompNode} struct and the \code{SpaceComp} trait.
 
-Mission application code defines the Collect, Map, and Reduce methods required
-by \code{SpaceComp}. The node receives \code{app\_fn}, which constructs an
-application instance after flight-software startup, and
-\code{SpaceCompConfig}, which contains the constellation geometry and
-communication parameters.
+\code{SpaceCompNode} is the main runtime type for SpaceCoMP on one satellite.
+To create and start a \code{SpaceCompNode}, the user supplies an implementation
+of the \code{SpaceComp} trait and a \code{SpaceCompConfig}. Internally, a
+\code{SpaceCompNode} maintains a queue of \code{PendingJob} values for jobs
+waiting to be assigned and an \code{AssignmentState} for the job currently
+being assigned. It also records the jobs for which this satellite is currently
+acting as a Collector, Mapper, or Reducer and executes the corresponding
+application methods asynchronously.
 
-During startup, \code{SpaceCompNode} constructs the application and creates an
-\code{SrsppEndpoint} for communication with other satellites and ground
-stations. The node connects this endpoint to the router app through
-\code{SbDatalink}, which exchanges packets over two Software Bus topics.
-\code{PointToPoint} presents this data link through the \code{NetworkRead} and
-\code{NetworkWrite} traits required by the endpoint.
-
-The endpoint provides an \code{EndpointListener}, which receives SpaceComp
-messages from any sender. Messages produced on the same satellite enter
-through an in-memory queue instead. The node parses messages from both sources
-as \code{SpaceCompMessage} values and dispatches them according to their
-message type and job identifier.
+\code{SpaceCompNode} uses an \code{SrsppEndpoint} to exchange SpaceComp
+messages with other satellites and ground stations. The endpoint provides an
+\code{EndpointMailbox}, which returns messages received through any incoming
+SRSPP connection together with the connection that carried them.
+\code{SpaceCompNode} then demultiplexes each message by its message type and
+job identifier.
 
 The node passes a \code{SubmitJob} message to the coordinator. When it receives
 an assignment message, it starts an asynchronous task that invokes the
@@ -1812,7 +1809,7 @@ which contains an SRSPP \code{EndpointSender} and adds the SpaceComp message
 type and job identifier before sending. On the receiving side,
 \code{ChannelRx} implements \code{Rx} by reading the corresponding input from
 \code{InputChannels}, regardless of whether it arrived locally or through the
-\code{EndpointListener}.
+\code{EndpointMailbox}.
 
 \subsection{SRSPP Protocol Implementation}
 
@@ -1827,7 +1824,7 @@ network layer.
 Application code accesses this state through three handle types.
 \code{EndpointSender} represents one outgoing connection to a target.
 \code{EndpointReceiver} receives messages from one known source.
-\code{EndpointListener} receives messages from any source.
+\code{EndpointMailbox} receives messages from any source.
 
 Each outgoing connection uses a \code{SenderMachine} to maintain its sliding
 window and sequence count. Calling \code{EndpointSender::send} divides a
