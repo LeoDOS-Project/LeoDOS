@@ -1802,16 +1802,18 @@ have been sent, the \code{AssignmentState} is discarded and assignment of the
 next pending job can begin. Assignment is sequential, while jobs that have
 already been assigned may execute concurrently.
 
-Role tasks exchange data through the \code{Tx} and \code{Rx} traits.
-\code{AnySpaceCompTx} implements \code{Tx} and contains either a
-\code{LocalSpaceCompTx} or a \code{SpaceCompTx}. Local delivery uses
-\code{LocalSpaceCompTx} to write to \code{InputChannels}, which stores queued
-input by job and receiving role. Remote delivery uses \code{SpaceCompTx},
-which contains an SRSPP \code{EndpointSender} and adds the SpaceComp message
-type and job identifier before sending. On the receiving side,
-\code{ChannelRx} implements \code{Rx} by reading the corresponding input from
-\code{InputChannels}, regardless of whether it arrived locally or through the
-\code{EndpointMailbox}.
+Collector and Mapper methods receive an \code{AnySpaceCompTx}. This type
+contains a \code{LocalSpaceCompTx} when the receiving role is on the same
+satellite, or a \code{SpaceCompTx} when data must be sent to another satellite.
+\code{LocalSpaceCompTx} transfers the application data in memory.
+\code{SpaceCompTx} wraps an SRSPP \code{EndpointSender} and places each data
+chunk in a SpaceComp message containing the job identifier and message type.
+A Reducer uses \code{SpaceCompTx} to send \code{JobResult} messages to ground.
+
+Mapper and Reducer methods receive a \code{ChannelRx}. It returns data belonging
+to their job and reports when every upstream sender has finished or one has
+failed. Application code uses the same \code{Rx} interface whether the data
+arrived from another satellite or was transferred in memory.
 
 \subsection{SRSPP Protocol Implementation}
 
