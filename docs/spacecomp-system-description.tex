@@ -1399,24 +1399,24 @@ mission.
 \textbf{Side} & \textbf{Setting} & \textbf{Default} & \textbf{Meaning} \\
 \midrule
 \endhead
-Both & Window size & 8 packets & Maximum number of packets in flight on one connection. \\
-Both & Maximum packet size & 512 bytes & Maximum size of one Space Packet, including its headers. \\
-Sender & Source address & Mission-defined & Address written into outgoing SRSPP packets. \\
-Sender & APID & Mission-defined & Space Packet APID used for outgoing SRSPP packets. \\
-Sender & Function code & 0 & Function code in outgoing Space Packet secondary headers. \\
-Sender & Message buffer & 4096 bytes & Storage retained for data awaiting acknowledgment. \\
-Sender & Retransmission timeout & Mission-defined & Time to wait before retransmitting an unacknowledged packet. \\
-Sender & Maximum retransmits & Unlimited & Optional limit on retransmissions after the initial transmission. \\
-Receiver & Local address & Mission-defined & Address that identifies the receiving satellite or ground station. \\
-Receiver & APID & Mission-defined & Space Packet APID accepted by the receiver. \\
-Receiver & Function code & 0 & Function code in outgoing acknowledgment packet secondary headers. \\
-Receiver & Reassembler & Packed & Method used to retain out-of-order packets and reassemble messages. \\
-Receiver & Reassembly capacity & 8192 bytes & Maximum size of one reassembled message. \\
-Receiver & Fast slots (\(N\)) & Mission-defined & Number of fixed-size slots used by the Fast Reassembler. \\
-Receiver & Packed storage (\(B\)) & 4096 bytes & Capacity of the temporary buffer used by the Packed Reassembler. \\
-Receiver & Immediate acknowledgments & Enabled & Whether the receiver sends an acknowledgment as soon as it receives a packet. \\
-Receiver & Acknowledgment delay & 100 ms & Time to wait before sending a delayed acknowledgment. \\
-Receiver & Progress timeout & Disabled & Optional time to wait before skipping a missing packet. \\
+\rowcolor{layergray} Both & Window size & 8 packets & Maximum number of packets in flight on one connection. \\
+\rowcolor{layergray} Both & Maximum packet size & 512 bytes & Maximum size of one Space Packet, including its headers. \\
+\rowcolor{layerblue} Sender & Source address & Mission-defined & Address written into outgoing SRSPP packets. \\
+\rowcolor{layerblue} Sender & APID & Mission-defined & Space Packet APID used for outgoing SRSPP packets. \\
+\rowcolor{layerblue} Sender & Function code & 0 & Function code in outgoing Space Packet secondary headers. \\
+\rowcolor{layerblue} Sender & Message buffer & 4096 bytes & Storage retained for data awaiting acknowledgment. \\
+\rowcolor{layerblue} Sender & Retransmission timeout & Mission-defined & Time to wait before retransmitting an unacknowledged packet. \\
+\rowcolor{layerblue} Sender & Maximum retransmits & Unlimited & Optional limit on retransmissions after the initial transmission. \\
+\rowcolor{layerorange} Receiver & Local address & Mission-defined & Address that identifies the receiving satellite or ground station. \\
+\rowcolor{layerorange} Receiver & APID & Mission-defined & Space Packet APID accepted by the receiver. \\
+\rowcolor{layerorange} Receiver & Function code & 0 & Function code in outgoing acknowledgment packet secondary headers. \\
+\rowcolor{layerorange} Receiver & Reassembler & Packed & Method used to retain out-of-order packets and reassemble messages. \\
+\rowcolor{layerorange} Receiver & Reassembly capacity & 8192 bytes & Maximum size of one reassembled message. \\
+\rowcolor{layerorange} Receiver & Fast slots (\(N\)) & Mission-defined & Number of fixed-size slots used by the Fast Reassembler. \\
+\rowcolor{layerorange} Receiver & Packed storage (\(B\)) & 4096 bytes & Capacity of the temporary buffer used by the Packed Reassembler. \\
+\rowcolor{layerorange} Receiver & Immediate acknowledgments & Enabled & Whether the receiver sends an acknowledgment as soon as it receives a packet. \\
+\rowcolor{layerorange} Receiver & Acknowledgment delay & 100 ms & Time to wait before sending a delayed acknowledgment. \\
+\rowcolor{layerorange} Receiver & Progress timeout & Disabled & Optional time to wait before skipping a missing packet. \\
 \bottomrule
 \end{longtable}
 \endgroup
@@ -1607,7 +1607,7 @@ detail.\footnote{\href{https://doc.rust-lang.org/std/future/trait.Future.html}{\
 documentation}; \href{https://rust-lang.github.io/async-book/02_execution/02_future.html}{Rust
 Async Book}.}
 
-\subsubsection{Errors}
+\subsubsection{Error Management}
 LeoDOS returns recoverable failures as errors instead of crashing the program.
 Packet parsing, message construction, routing, transport, queue capacity, and
 calls to cFS services use this error-return style. Mission application code also
