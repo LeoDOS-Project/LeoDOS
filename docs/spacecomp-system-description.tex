@@ -1793,12 +1793,14 @@ SRSPP connection together with the connection that carried them.
 \code{SpaceCompNode} then demultiplexes each message by its message type and
 job identifier.
 
-The node passes a \code{SubmitJob} message to the coordinator. When it receives
-an assignment message, it starts an asynchronous task that invokes the
-corresponding \code{SpaceComp} method. The node coordinates one assignment
-phase at a time, but role tasks from jobs that have already been assigned may
-continue concurrently. All role tasks borrow the same immutable application
-instance.
+Functions in \githubfile{crates/leodos-spacecomp/src/coordinator.rs} perform job
+coordination within the \code{SpaceCompNode} message dispatcher. A submitted
+job is stored as a \code{PendingJob}. When no other job is being assigned, the
+next \code{PendingJob} is used to construct a plan, and the progress of sending
+its assignments is stored in an \code{AssignmentState}. Once all assignments
+have been sent, the \code{AssignmentState} is discarded and assignment of the
+next pending job can begin. Assignment is sequential, while jobs that have
+already been assigned may execute concurrently.
 
 Role tasks exchange data through the \code{Tx} and \code{Rx} traits.
 \code{AnySpaceCompTx} implements \code{Tx} and contains either a
