@@ -2135,7 +2135,8 @@ changes while a query is active, it must be possible to reconfigure the
 deployment of the query by moving work between satellites. Second, because
 failures in satellites and communication links are inevitable over long-running
 queries, fault-tolerance mechanisms are needed so that jobs do not stop as soon
-as something goes wrong.
+as something goes wrong. Reconfiguring a long-running query must also account
+for the connections already active on each satellite.
 
 \subsection{SpaceCoMP Over Space}
 
@@ -2148,6 +2149,15 @@ This changes the planning problem from \emph{assigning} resources for one job
 to \emph{scheduling} shared resources across many jobs. Planning could also
 consider instrument availability, processor load, energy, and storage when
 assigning work.
+
+Connections are also shared resources. Before assigning a job, the scheduler
+must account for the incoming and outgoing connections already active on each
+satellite so that the new assignment does not exceed its configured limits. A
+more flexible implementation could allocate all connection state from memory
+pools instead of reserving a fixed number of connection slots. This would allow
+the number of active connections to vary with the available memory, although
+admission control would still be required to prevent the pools from being
+exhausted.
 
 \subsection{Fatal Satellite Failures}
 \label{sec:fatal-satellite-failures}
