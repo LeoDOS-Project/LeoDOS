@@ -9,7 +9,7 @@ mod sender;
 
 pub use clock::{CfeClock, Clock};
 pub use endpoint::{
-    Connection, EndpointError, EndpointListener, EndpointReceiver, EndpointSender, ReceiveDecision,
+    Connection, EndpointError, EndpointMailbox, EndpointReceiver, EndpointSender, ReceiveDecision,
     RecvKind, SrsppEndpoint,
 };
 

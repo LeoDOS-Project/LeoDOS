@@ -43,7 +43,7 @@ use leodos_protocols::network::isl::address::SpacecraftId;
 use leodos_protocols::network::isl::geo::GeoAoi;
 use leodos_protocols::network::ptp::PointToPoint;
 use leodos_protocols::transport::srspp::api::cfs::CfeClock;
-use leodos_protocols::transport::srspp::api::cfs::EndpointListener;
+use leodos_protocols::transport::srspp::api::cfs::EndpointMailbox;
 use leodos_protocols::transport::srspp::api::cfs::EndpointSender;
 use leodos_protocols::transport::srspp::api::cfs::ReceiveDecision;
 use leodos_protocols::transport::srspp::api::cfs::SrsppEndpoint;
@@ -61,15 +61,15 @@ use zerocopy::IntoBytes;
 use crate::SpaceCompConfig;
 use crate::SpaceCompError;
 
-/// Listener handle alias used by SpaceCoMP role functions.
-pub type Listener<
+/// Mailbox handle alias used by SpaceCoMP role functions.
+pub type Mailbox<
     'a,
     const WIN: usize = 8,
     const MAX_PAYLOAD: usize = 512,
     const BUF: usize = 4096,
     const RX_BUF: usize = 8192,
     const MAX_STREAMS: usize = 4,
-> = EndpointListener<'a, CfsError, ReceiverMachine<WIN, MAX_PAYLOAD, BUF, RX_BUF>, MAX_STREAMS>;
+> = EndpointMailbox<'a, CfsError, ReceiverMachine<WIN, MAX_PAYLOAD, BUF, RX_BUF>, MAX_STREAMS>;
 
 /// Sender handle alias used by SpaceCoMP role functions.
 pub type Sender<
@@ -475,8 +475,8 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
             reachable,
         )?;
 
-        let mut listener = endpoint
-            .listener()
+        let mut mailbox = endpoint
+            .mailbox()
             .map_err(|_| SpaceCompError::Cfs(CfsError::ExternalResourceFail))?;
 
         system::wait_for_startup_sync(Duration::from_millis(10_000));
@@ -521,7 +521,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                     }
                 });
                 let task_completion = poll_fn(|cx| role_tasks.poll_next(cx));
-                let network_message = listener.recv_when(|_connection, message| {
+                let network_message = mailbox.recv_when(|_connection, message| {
                     accept_network_message(message, &mut recv_buf, &input_channels)
                 });
                 let event = select_either(
@@ -581,7 +581,7 @@ impl<F, S: MessageStore, R: Reachable> SpaceCompNode<F, S, R> {
                         let (connection, message) = match network_result {
                             Ok(event) => event,
                             Err(error) => {
-                                log!("SpaceCoMP listener: {}", error)?;
+                                log!("SpaceCoMP mailbox: {}", error)?;
                                 break;
                             }
                         };

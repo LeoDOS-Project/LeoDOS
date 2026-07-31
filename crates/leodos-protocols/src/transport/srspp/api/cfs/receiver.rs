@@ -1,7 +1,7 @@
 //! Internal receive state and helpers shared by [`super::endpoint::SrsppEndpoint`].
 //!
 //! Public entry points are `SrsppEndpoint::receiver(source)` and
-//! `SrsppEndpoint::listener()` in [`super::endpoint`]. Nothing in
+//! `SrsppEndpoint::mailbox()` in [`super::endpoint`]. Nothing in
 //! this file is `pub` to crate consumers — only the endpoint reaches
 //! in here.
 
@@ -49,7 +49,7 @@ pub(super) struct StreamState<R: ReceiverBackend> {
     pub(super) eos_observed: bool,
 }
 
-/// Multi-source receive state shared by listener and explicit receiver views.
+/// Multi-source receive state shared by mailbox and explicit receiver views.
 pub(super) struct MultiReceiverState<E, R: ReceiverBackend, const MAX_STREAMS: usize> {
     pub(super) config: ReceiverConfig,
     pub(super) streams: LinearMap<Connection, StreamState<R>, MAX_STREAMS>,

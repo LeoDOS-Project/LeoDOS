@@ -5,17 +5,17 @@
 //!
 //! - [`SrsppEndpoint::sender`] — outbound connection to one target.
 //! - [`SrsppEndpoint::receiver`] — inbound bound to one source.
-//! - [`SrsppEndpoint::listener`] — inbound from any source.
+//! - [`SrsppEndpoint::mailbox`] — inbound from any source.
 //!
 //! The endpoint demuxes incoming packets to the right view and routes
 //! outgoing packets through the shared link. Conflict rules:
 //!
-//! 1. Two listeners are not allowed simultaneously.
+//! 1. Two mailboxes are not allowed simultaneously.
 //! 2. Two receivers bound to the same source are not allowed.
-//! 3. A listener and any explicit receiver are mutually exclusive.
+//! 3. A mailbox and any explicit receiver are mutually exclusive.
 //!
 //! Dropping a sender releases its slot after end-of-stream has been
-//! acknowledged. Receiver and listener handles release their bindings
+//! acknowledged. Receiver and mailbox handles release their bindings
 //! when dropped.
 
 use core::cell::Cell;
@@ -75,12 +75,12 @@ use super::sender::transmit;
 
 /// Operating mode for the receive side of the endpoint.
 ///
-/// Listener and Receivers are mutually exclusive (rule 4); a single
+/// Mailbox and receivers are mutually exclusive (rule 3); a single
 /// flag tracks which is active so view constructors can fail early.
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Mode {
     None,
-    Listener,
+    Mailbox,
     Receivers,
 }
 
@@ -130,13 +130,13 @@ pub enum EndpointError<E> {
     /// Underlying transport error.
     #[error(transparent)]
     Transport(#[from] TransportError<E>),
-    /// A listener is already alive (rule 1).
-    #[error("listener already exists")]
-    ListenerExists,
-    /// Cannot allocate explicit receiver while a listener is alive (rule 4).
-    #[error("listener active")]
-    ListenerActive,
-    /// Cannot create listener while explicit receivers exist (rule 4).
+    /// A mailbox is already alive (rule 1).
+    #[error("mailbox already exists")]
+    MailboxExists,
+    /// Cannot allocate explicit receiver while a mailbox is alive (rule 3).
+    #[error("mailbox active")]
+    MailboxActive,
+    /// Cannot create mailbox while explicit receivers exist (rule 4).
     #[error("explicit receivers active")]
     ReceiversActive,
     /// A receiver is already bound to this source (rule 2).
@@ -157,7 +157,7 @@ pub enum EndpointError<E> {
 ///
 /// See the [module docs](self) for the conflict rules. `MAX_TX`
 /// bounds concurrent senders, `MAX_STREAMS` bounds concurrent inbound
-/// sources (used by both listener and explicit receivers).
+/// sources (used by both mailbox and explicit receivers).
 pub struct SrsppEndpoint<
     'pool,
     E,
@@ -186,7 +186,7 @@ pub struct SrsppEndpoint<
 ///
 /// `Data` carries the byte length of the message copied into the
 /// caller's buffer. `Eos` signals that the bound source (or the
-/// reported source for a listener) finished its stream and will not
+/// reported source for a mailbox) finished its stream and will not
 /// produce further data; the caller's buffer is left untouched.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum RecvKind {
@@ -316,14 +316,14 @@ impl<
 
     /// Allocates a receiver bound to `source`.
     ///
-    /// Errors if a listener is alive (rule 4), the source is already
+    /// Errors if a mailbox is alive (rule 3), the source is already
     /// bound (rule 2), or capacity is exhausted.
     pub fn receiver(
         &self,
         source: Address,
     ) -> Result<EndpointReceiver<'_, E, Rb, MAX_STREAMS>, EndpointError<E>> {
-        if self.mode.get() == Mode::Listener {
-            return Err(EndpointError::ListenerActive);
+        if self.mode.get() == Mode::Mailbox {
+            return Err(EndpointError::MailboxActive);
         }
         let already = self
             .bound_sources
@@ -344,18 +344,18 @@ impl<
         })
     }
 
-    /// Allocates the listener.
+    /// Allocates the mailbox.
     ///
-    /// Errors if a listener already exists (rule 1) or any explicit
-    /// receiver is active (rule 4).
-    pub fn listener(&self) -> Result<EndpointListener<'_, E, Rb, MAX_STREAMS>, EndpointError<E>> {
+    /// Errors if a mailbox already exists (rule 1) or any explicit
+    /// receiver is active (rule 3).
+    pub fn mailbox(&self) -> Result<EndpointMailbox<'_, E, Rb, MAX_STREAMS>, EndpointError<E>> {
         match self.mode.get() {
-            Mode::Listener => return Err(EndpointError::ListenerExists),
+            Mode::Mailbox => return Err(EndpointError::MailboxExists),
             Mode::Receivers => return Err(EndpointError::ReceiversActive),
             Mode::None => {}
         }
-        self.mode.set(Mode::Listener);
-        Ok(EndpointListener {
+        self.mode.set(Mode::Mailbox);
+        Ok(EndpointMailbox {
             rx_state: &self.rx_state,
             mode: &self.mode,
         })
@@ -921,7 +921,7 @@ impl<
 
 /// Inbound view bound to a single source.
 ///
-/// Drop releases the source so the endpoint may switch back to listener
+/// Drop releases the source so the endpoint may switch back to mailbox
 /// mode (or accept a new explicit receiver for a different source).
 pub struct EndpointReceiver<'a, E, Rb: ReceiverBackend, const MAX_STREAMS: usize> {
     rx_state: &'a SyncRefCell<MultiReceiverState<E, Rb, MAX_STREAMS>>,
@@ -1038,14 +1038,14 @@ impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
 
 /// Multi-source inbound view.
 ///
-/// Receives messages from any source. Drop releases listener mode.
-pub struct EndpointListener<'a, E, Rb: ReceiverBackend, const MAX_STREAMS: usize> {
+/// Receives messages from any source. Drop releases mailbox mode.
+pub struct EndpointMailbox<'a, E, Rb: ReceiverBackend, const MAX_STREAMS: usize> {
     rx_state: &'a SyncRefCell<MultiReceiverState<E, Rb, MAX_STREAMS>>,
     mode: &'a Cell<Mode>,
 }
 
 impl<'a, E, Rb: ReceiverBackend, const MAX_STREAMS: usize> Drop
-    for EndpointListener<'a, E, Rb, MAX_STREAMS>
+    for EndpointMailbox<'a, E, Rb, MAX_STREAMS>
 {
     fn drop(&mut self) {
         self.mode.set(Mode::None);
@@ -1053,7 +1053,7 @@ impl<'a, E, Rb: ReceiverBackend, const MAX_STREAMS: usize> Drop
 }
 
 impl<'a, E: Clone, Rb: ReceiverBackend, const MAX_STREAMS: usize>
-    EndpointListener<'a, E, Rb, MAX_STREAMS>
+    EndpointMailbox<'a, E, Rb, MAX_STREAMS>
 {
     /// Receives the next event from any source.
     ///

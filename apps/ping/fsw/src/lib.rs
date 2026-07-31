@@ -153,16 +153,16 @@ async fn run() -> Result<(), CfsError> {
 
     log!("Ping ready on sat({}, {})", point.orb, point.sat)?;
 
-    let mut listener = endpoint
-        .listener()
+    let mut mailbox = endpoint
+        .mailbox()
         .map_err(|_| CfsError::Osal(leodos_libcfs::error::OsalError::Error))?;
 
     let serve = async {
         let mut recv_buf = [0u8; 128];
         loop {
             let _ = log!("Ping: waiting for next event");
-            let (source, kind) = listener.recv(&mut recv_buf).await?;
-            let _ = log!("Ping: listener event from {:?} kind={:?}", source, kind);
+            let (source, kind) = mailbox.recv(&mut recv_buf).await?;
+            let _ = log!("Ping: mailbox event from {:?} kind={:?}", source, kind);
             let len = match kind {
                 RecvKind::Data(n) => n,
                 RecvKind::Eos => {

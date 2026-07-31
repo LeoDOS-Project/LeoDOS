@@ -2,7 +2,7 @@
 //! clock so the run loop never touches cFE FFI for time.
 //!
 //! Two paired endpoints share an in-memory link; assertions ride on
-//! top of `endpoint.sender(...)` / `endpoint.listener()` views.
+//! top of `endpoint.sender(...)` / `endpoint.mailbox()` views.
 
 #![cfg(feature = "cfs-stubs")]
 
@@ -264,7 +264,7 @@ type TestEndpoint<'pool> = SrsppEndpoint<
 // ── Tests ────────────────────────────────────────────────────
 
 /// Sender-side `send()` lands as a `RecvKind::Data` event on the
-/// listener side, with the right source address and payload bytes.
+/// mailbox side, with the right source address and payload bytes.
 #[test]
 fn endpoint_data_roundtrip() {
     let pool_a = HeapBufferPool::new(64 * 1024);
@@ -292,14 +292,14 @@ fn endpoint_data_roundtrip() {
 
     let (link_a, link_b) = MockLink::pair();
     let mut tx = endpoint_a.sender(addr_b()).unwrap();
-    let mut listener = endpoint_b.listener().unwrap();
+    let mut mailbox = endpoint_b.mailbox().unwrap();
 
     block_on(async {
         let test = async {
             tx.send(b"hello").await.unwrap();
             tx.flush().await.unwrap();
             let mut buf = [0u8; 64];
-            let (source, kind) = listener.recv(&mut buf).await.unwrap();
+            let (source, kind) = mailbox.recv(&mut buf).await.unwrap();
             assert_eq!(source.sender(), addr_a());
             assert_eq!(kind, RecvKind::Data(5));
             assert_eq!(&buf[..5], b"hello");
@@ -320,7 +320,7 @@ fn endpoint_data_roundtrip() {
 }
 
 #[test]
-fn listener_retries_a_message_without_consuming_it() {
+fn mailbox_retries_a_message_without_consuming_it() {
     let pool_a = HeapBufferPool::new(64 * 1024);
     let pool_b = HeapBufferPool::new(64 * 1024);
     let endpoint_a: TestEndpoint = SrsppEndpoint::new(
@@ -346,14 +346,14 @@ fn listener_retries_a_message_without_consuming_it() {
 
     let (link_a, link_b) = MockLink::pair();
     let mut tx = endpoint_a.sender(addr_b()).unwrap();
-    let mut listener = endpoint_b.listener().unwrap();
+    let mut mailbox = endpoint_b.mailbox().unwrap();
     let attempts = Cell::new(0);
 
     block_on(async {
         let test = async {
             tx.send(b"retained").await.unwrap();
 
-            let (connection, message) = listener
+            let (connection, message) = mailbox
                 .recv_when(|_, data| {
                     let attempt = attempts.get() + 1;
                     attempts.set(attempt);
@@ -414,7 +414,7 @@ fn endpoint_retains_back_to_back_messages_until_they_are_received() {
 
     let (link_a, link_b) = MockLink::pair();
     let mut tx = endpoint_a.sender(addr_b()).unwrap();
-    let mut listener = endpoint_b.listener().unwrap();
+    let mut mailbox = endpoint_b.mailbox().unwrap();
 
     block_on(async {
         let test = async {
@@ -425,15 +425,15 @@ fn endpoint_retains_back_to_back_messages_until_they_are_received() {
             let receive = async {
                 let mut buf = [0u8; 64];
 
-                let (_, first) = listener.recv(&mut buf).await.unwrap();
+                let (_, first) = mailbox.recv(&mut buf).await.unwrap();
                 assert_eq!(first, RecvKind::Data(5));
                 assert_eq!(&buf[..5], b"first");
 
-                let (_, second) = listener.recv(&mut buf).await.unwrap();
+                let (_, second) = mailbox.recv(&mut buf).await.unwrap();
                 assert_eq!(second, RecvKind::Data(6));
                 assert_eq!(&buf[..6], b"second");
 
-                let (_, eos) = listener.recv(&mut buf).await.unwrap();
+                let (_, eos) = mailbox.recv(&mut buf).await.unwrap();
                 assert_eq!(eos, RecvKind::Eos);
             };
 
@@ -487,7 +487,7 @@ fn sender_does_not_retransmit_a_retained_message() {
     let clock_a = clock.clone();
     let clock_b = clock.clone();
     let mut tx = endpoint_a.sender(addr_b()).unwrap();
-    let mut listener = endpoint_b.listener().unwrap();
+    let mut mailbox = endpoint_b.mailbox().unwrap();
 
     block_on(async {
         let test = async {
@@ -499,10 +499,10 @@ fn sender_does_not_retransmit_a_retained_message() {
             assert_eq!(data_writes.get(), 2);
 
             let mut buffer = [0u8; 16];
-            let (_, first) = listener.recv(&mut buffer).await.unwrap();
+            let (_, first) = mailbox.recv(&mut buffer).await.unwrap();
             assert_eq!(first, RecvKind::Data(5));
             assert_eq!(&buffer[..5], b"first");
-            let (_, second) = listener.recv(&mut buffer).await.unwrap();
+            let (_, second) = mailbox.recv(&mut buffer).await.unwrap();
             assert_eq!(second, RecvKind::Data(6));
             assert_eq!(&buffer[..6], b"second");
 
@@ -550,7 +550,7 @@ fn concurrent_connections_to_the_same_target_are_demultiplexed() {
     let mut first = endpoint_a.sender(addr_b()).unwrap();
     let mut second = endpoint_a.sender(addr_b()).unwrap();
     assert_ne!(first.connection_id(), second.connection_id());
-    let mut listener = endpoint_b.listener().unwrap();
+    let mut mailbox = endpoint_b.mailbox().unwrap();
 
     block_on(async {
         let test = async {
@@ -561,7 +561,7 @@ fn concurrent_connections_to_the_same_target_are_demultiplexed() {
                 let mut buf = [0u8; 64];
                 let mut received = [(0u8, [0u8; 6], 0usize); 2];
                 for item in &mut received {
-                    let (connection, kind) = listener.recv(&mut buf).await.unwrap();
+                    let (connection, kind) = mailbox.recv(&mut buf).await.unwrap();
                     let RecvKind::Data(len) = kind else {
                         panic!("expected data");
                     };
@@ -635,14 +635,14 @@ fn endpoint_empty_data_is_data_zero_not_eos() {
 
     let (link_a, link_b) = MockLink::pair();
     let mut tx = endpoint_a.sender(addr_b()).unwrap();
-    let mut listener = endpoint_b.listener().unwrap();
+    let mut mailbox = endpoint_b.mailbox().unwrap();
 
     block_on(async {
         let test = async {
             tx.send(b"").await.unwrap();
             tx.flush().await.unwrap();
             let mut buf = [0u8; 64];
-            let (source, kind) = listener.recv(&mut buf).await.unwrap();
+            let (source, kind) = mailbox.recv(&mut buf).await.unwrap();
             assert_eq!(source.sender(), addr_a());
             assert_eq!(
                 kind,
@@ -665,7 +665,7 @@ fn endpoint_empty_data_is_data_zero_not_eos() {
     });
 }
 
-/// `send_eos()` produces a `RecvKind::Eos` event on the listener side,
+/// `send_eos()` produces a `RecvKind::Eos` event on the mailbox side,
 /// distinct from any data event.
 #[test]
 fn endpoint_eos_roundtrip() {
@@ -694,7 +694,7 @@ fn endpoint_eos_roundtrip() {
 
     let (link_a, link_b) = MockLink::pair();
     let mut tx = endpoint_a.sender(addr_b()).unwrap();
-    let mut listener = endpoint_b.listener().unwrap();
+    let mut mailbox = endpoint_b.mailbox().unwrap();
 
     block_on(async {
         let test = async {
@@ -707,11 +707,11 @@ fn endpoint_eos_roundtrip() {
             // before queueing more.
             tx.send(b"data").await.unwrap();
             let mut buf = [0u8; 64];
-            let (_src, k1) = listener.recv(&mut buf).await.unwrap();
+            let (_src, k1) = mailbox.recv(&mut buf).await.unwrap();
             assert_eq!(k1, RecvKind::Data(4));
             tx.send_eos().await.unwrap();
             tx.flush().await.unwrap();
-            let (_src, k2) = listener.recv(&mut buf).await.unwrap();
+            let (_src, k2) = mailbox.recv(&mut buf).await.unwrap();
             assert_eq!(k2, RecvKind::Eos);
         };
         let run_a = endpoint_a
@@ -766,17 +766,17 @@ async fn endpoint_multi_cycle_ping_pong() {
 
     // Each side fires DATA + EOS back-to-back, matching the real
     // ground tool / ping app flow. Bug 2 used to clobber DATA when
-    // EOS landed at the receiver before the listener drained.
+    // EOS landed at the receiver before the mailbox drained.
     let sat_serve = async {
         let mut buf = [0u8; 64];
         for cycle in 0..CYCLES {
-            let mut listener = endpoint_sat.listener().unwrap();
-            let (source, k1) = listener.recv(&mut buf).await.unwrap();
+            let mut mailbox = endpoint_sat.mailbox().unwrap();
+            let (source, k1) = mailbox.recv(&mut buf).await.unwrap();
             assert!(matches!(k1, RecvKind::Data(_)), "cycle {} ping data", cycle);
             assert_eq!(&buf[..4], b"ping", "cycle {} ping payload", cycle);
-            let (_, k2) = listener.recv(&mut buf).await.unwrap();
+            let (_, k2) = mailbox.recv(&mut buf).await.unwrap();
             assert_eq!(k2, RecvKind::Eos, "cycle {} ping eos", cycle);
-            drop(listener);
+            drop(mailbox);
             let mut tx = endpoint_sat.sender(source.sender()).unwrap();
             tx.send(b"pong").await.unwrap();
             tx.send_eos().await.unwrap();
@@ -793,14 +793,14 @@ async fn endpoint_multi_cycle_ping_pong() {
             tx.send_eos().await.unwrap();
             tx.flush().await.unwrap();
             drop(tx);
-            let mut listener = endpoint_ground.listener().unwrap();
-            let (src, k1) = listener.recv(&mut buf).await.unwrap();
+            let mut mailbox = endpoint_ground.mailbox().unwrap();
+            let (src, k1) = mailbox.recv(&mut buf).await.unwrap();
             assert_eq!(src.sender(), addr_b(), "cycle {} pong source", cycle);
             assert!(matches!(k1, RecvKind::Data(_)), "cycle {} pong data", cycle);
             assert_eq!(&buf[..4], b"pong", "cycle {} pong payload", cycle);
-            let (_, k2) = listener.recv(&mut buf).await.unwrap();
+            let (_, k2) = mailbox.recv(&mut buf).await.unwrap();
             assert_eq!(k2, RecvKind::Eos, "cycle {} pong eos", cycle);
-            drop(listener);
+            drop(mailbox);
         }
     };
 
@@ -852,7 +852,7 @@ fn connection_id_is_reused_only_after_delayed_packets_expire() {
     let clock = AdjustableClock::new();
     let clock_a = clock.clone();
     let clock_b = clock.clone();
-    let mut listener = endpoint_b.listener().unwrap();
+    let mut mailbox = endpoint_b.mailbox().unwrap();
 
     block_on(async {
         let test = async {
@@ -861,12 +861,12 @@ fn connection_id_is_reused_only_after_delayed_packets_expire() {
             old.send(b"old").await.unwrap();
 
             let mut buffer = [0u8; 16];
-            let (_, data) = listener.recv(&mut buffer).await.unwrap();
+            let (_, data) = mailbox.recv(&mut buffer).await.unwrap();
             assert_eq!(data, RecvKind::Data(3));
             assert_eq!(&buffer[..3], b"old");
 
             old.send_eos().await.unwrap();
-            let (_, eos) = listener.recv(&mut buffer).await.unwrap();
+            let (_, eos) = mailbox.recv(&mut buffer).await.unwrap();
             assert_eq!(eos, RecvKind::Eos);
             old.flush().await.unwrap();
             drop(old);
@@ -888,12 +888,12 @@ fn connection_id_is_reused_only_after_delayed_packets_expire() {
             assert_eq!(reused.connection_id(), 0);
             reused.send(b"new").await.unwrap();
 
-            let (_, data) = listener.recv(&mut buffer).await.unwrap();
+            let (_, data) = mailbox.recv(&mut buffer).await.unwrap();
             assert_eq!(data, RecvKind::Data(3));
             assert_eq!(&buffer[..3], b"new");
 
             reused.send_eos().await.unwrap();
-            let (_, eos) = listener.recv(&mut buffer).await.unwrap();
+            let (_, eos) = mailbox.recv(&mut buffer).await.unwrap();
             assert_eq!(eos, RecvKind::Eos);
             reused.flush().await.unwrap();
 
