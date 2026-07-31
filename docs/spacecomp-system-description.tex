@@ -1850,6 +1850,14 @@ payloads that arrive out of order and reconstructs complete messages.
 Reassembler described in Section~\ref{sec:srspp-reassembly}. Selecting another
 reassembler changes how out-of-order payloads are stored and assembled.
 
+Timer handling is kept outside the sender and receiver state machines. The
+state machines determine when timers should start or stop and process timeout
+events, while the driver stores the deadlines and waits for them to expire. The
+cFS driver accesses time through the \code{Clock} trait; \code{CfeClock} obtains
+time from cFE and waits using the LeoDOS runtime. The host implementation uses
+Tokio timers. Both implementations use \code{RtoPolicy} to determine the
+retransmission timeout.
+
 \code{SrsppEndpoint::run} implements the SRSPP driver, which passes incoming
 packets to the corresponding state machine, sends outgoing packets and
 acknowledgments, and processes timer expirations. It accepts any network
@@ -1863,37 +1871,36 @@ across an \code{await} point.
 
 \subsection{Routing Protocol Implementation}
 
-LeoDOS implements ISL routing using the \code{Router} struct and the
+LeoDOS implements ISL routing with the \code{Router} struct and the
 \code{RoutingAlgorithm}
 trait.\footnote{\githubdir{crates/leodos-protocols/src/network/isl/routing/}}
-Packet forwarding state is stored in \code{Router} and exposed through the
-\code{NetworkWrite} and \code{NetworkRead} traits. These traits allow SRSPP and
-other transport protocols to exchange packets without depending on a
-particular routing implementation. The router contains one data link for each
-neighbouring satellite and one ground link. Each link implements the
-\code{Datalink} trait and is stored in a \code{Port} together with the buffers
-and outgoing queue used for forwarding.
+\code{Router} contains five \code{Port} values: one for each neighbouring
+satellite and one for ground. Each \code{Port} contains a data link, represented
+by a type that implements the \code{Datalink} trait, together with the buffers
+and queue used while forwarding packets.
 
-Next-hop selection is delegated to the \code{RoutingAlgorithm} trait. Its
-\code{route} method receives the current satellite, destination address, and
-time and returns a \code{Hop}. This value identifies local delivery, one of the
-four neighbouring satellites, the ground link, or an unreachable destination.
-\code{Router} uses the returned value to select the corresponding \code{Port}.
-The default \code{DistanceMinimizing} implementation uses the constellation
-geometry and ground-station positions. Missions may supply another
-implementation of \code{RoutingAlgorithm}.
+\code{RoutingAlgorithm} defines how \code{Router} selects the next hop for a
+packet. Its \code{route} method receives the current satellite, destination
+address, and time and returns a \code{Hop}. A \code{Hop} identifies local
+delivery, one of the four neighbouring satellites, the ground link, or an
+unreachable destination. The default \code{DistanceMinimizing} implementation
+uses the constellation geometry and ground-station positions. Missions may
+supply another implementation of \code{RoutingAlgorithm}.
 
-Packets enter \code{Router} through either \code{NetworkWrite} or
-\code{NetworkRead}. Packets submitted through \code{NetworkWrite} are written
-to the selected data link. \code{NetworkRead} receives packets from all five
-data links. A packet addressed to the local satellite is returned to the
-caller, while a packet addressed elsewhere is placed in the outgoing queue of
-the selected \code{Port} until its data link accepts it.
+\code{Router} implements the \code{NetworkWrite} and \code{NetworkRead} traits,
+which form its interface to transport protocols such as SRSPP.
+\code{NetworkWrite} accepts a packet from the transport protocol and sends it
+through the \code{Port} selected by the routing algorithm. \code{NetworkRead}
+receives packets from all five data links. A packet addressed to the local
+satellite is returned to the transport protocol. A packet addressed elsewhere
+is placed in the queue of the selected \code{Port} until its data link is ready
+to send it.
 
-cFS integration is implemented outside \code{Router} by the router cFS app.
-The app supplies outgoing packets from local apps to \code{NetworkWrite} and
-publishes packets returned by \code{NetworkRead} on the Software Bus topic
-selected by their APID. The UDP router app instantiates \code{Router} with
+When routing is provided by a separate cFS app, the Software Bus carries
+packets between the router and other apps on the same satellite. The router app
+passes packets received from local apps to \code{NetworkWrite} and publishes
+packets returned by \code{NetworkRead} on the Software Bus topic selected by
+each packet's APID. The UDP router app instantiates \code{Router} with
 \code{UdpDatalink} for local simulation.\footnote{\githubdir{apps/router_udp/}}
 A deployed router app may instantiate the same type with data links that
 provide transfer framing, link security, and coding.
